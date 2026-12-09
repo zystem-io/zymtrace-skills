@@ -14,7 +14,7 @@ Service tokens: <https://docs.zymtrace.com/authentication/service-tokens>.
 
 High-resolution profiling is the agent-config setting `HighResProfiling`. The agent sends it to
 every matching process that runs the zymtrace GPU profiler library — loaded through
-`CUDA_INJECTION64_PATH` or injected automatically — so the workload needs no restart.
+`CUDA_INJECTION64_PATH` or by automatic profiling — so the workload needs no restart.
 
 | Call | Permission | Notes |
 |---|---|---|

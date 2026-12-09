@@ -1,8 +1,8 @@
 ---
 name: troubleshoot-zymtrace-profiler
 description: |
-  Use when the zymtrace profiler agent is misbehaving — pods crash-looping, image pull errors, OOMKilled, CPU profiles working but no GPU profiles, NVML library not found, PC sampling not producing SASS-level data, license errors on the profiler side, or optional GPU features producing nothing (no stragglers / NCCL data, empty Models page, no GPU timeline data). Walks symptom → diagnosis → fix. Focused on the agent itself; for "no data anywhere" use troubleshoot-zymtrace-backend.
-  Trigger phrases: "profiler not working", "profiler pods crashing", "profiler CrashLoopBackOff", "profiler ImagePullBackOff", "agent OOMKilled", "no GPU profiles", "CPU profiles work but GPU doesn't", "NVML library not found", "PC sampling not working", "profiler license rejected", "agent restart cycle", "zymtrace agent unhealthy", "fix the profiler", "no stragglers detected", "GPU Stragglers page empty", "no NCCL metrics", "Models page empty", "no Model Layer frames", "no timeline data", "No high-resolution data in this range".
+  Use when the zymtrace profiler agent is misbehaving — pods crash-looping, image pull errors, OOMKilled, CPU profiles working but no GPU profiles (NVIDIA or AMD), NVML or AMD SMI not found, PC sampling producing nothing, license errors on the profiler side, or optional GPU features producing nothing (no stragglers / NCCL or RCCL data, empty Models page, no GPU timeline data). Walks symptom → diagnosis → fix. Focused on the agent itself; for "no data anywhere" use troubleshoot-zymtrace-backend.
+  Trigger phrases: "profiler not working", "profiler pods crashing", "profiler CrashLoopBackOff", "profiler ImagePullBackOff", "agent OOMKilled", "no GPU profiles", "CPU profiles work but GPU doesn't", "NVML library not found", "AMD SMI not found", "PC sampling not working", "profiler license rejected", "zymtrace agent unhealthy", "fix the profiler", "no stragglers detected", "GPU Stragglers page empty", "no NCCL metrics", "Models page empty", "no Model Layer frames", "no timeline data".
 ---
 
 # Troubleshoot zymtrace Profiler
@@ -61,11 +61,12 @@ Things you may need to ask:
 | Agent **OOMKilled** / pod restart cycle | [§ OOMKilled / restart cycle](#oomkilled--restart-cycle) |
 | **CPU profiles flow, but no GPU profiles** (NVIDIA or AMD) | [§ No GPU profiles](#no-gpu-profiles) |
 | **No off-CPU profiles** | [§ No off-CPU profiles](#no-off-cpu-profiles) |
-| **No stragglers / GPU Stragglers page empty / no NCCL metrics** | [§ No straggler or NCCL data](#no-straggler-or-nccl-data) |
+| **No stragglers / GPU Stragglers page empty / no NCCL or RCCL metrics** | [§ No straggler or NCCL data](#no-straggler-or-nccl-data) |
 | **Models page empty** or **no Model Layer frames** | [§ Models page empty or no Model Layer frames](#models-page-empty-or-no-model-layer-frames) |
 | **No GPU timeline data** / "No high-resolution data in this range" | [§ No GPU timeline data](#no-gpu-timeline-data) |
 | **NVML library not found** in agent logs | [§ NVML library not found](#nvml-library-not-found) |
-| **PC sampling enabled but no SASS-level data** | [§ PC sampling produces nothing](#pc-sampling-produces-nothing) |
+| **AMD SMI library not found** / no AMD GPU metrics | [§ AMD SMI library not found](#amd-smi-library-not-found) |
+| **PC sampling enabled but no instruction-level data** (NVIDIA or AMD) | [§ PC sampling produces nothing](#pc-sampling-produces-nothing) |
 | **License rejected** on the profiler side | [§ License rejected](#license-rejected) |
 | **UI is empty entirely** (could be agent OR backend) | → [`troubleshoot-zymtrace-backend`](../troubleshoot-zymtrace-backend/SKILL.md) |
 
@@ -88,8 +89,8 @@ Most agent CrashLoopBackOff failures are one of four causes. Walk them in order.
 
 ##### Claude runs
 ```bash
-kubectl describe pod -n <NS> -l app.kubernetes.io/component=profiler | tail -60
-kubectl logs -n <NS> -l app.kubernetes.io/component=profiler --tail=100 --previous 2>/dev/null
+kubectl describe pod -n <NS> -l component=profiler | tail -60
+kubectl logs -n <NS> -l component=profiler --tail=100 --previous 2>/dev/null
 ```
 
 ### Cause A — Kernel too old for eBPF
@@ -97,7 +98,7 @@ kubectl logs -n <NS> -l app.kubernetes.io/component=profiler --tail=100 --previo
 The eBPF unwinder needs a recent enough kernel (~5.4+ is safe; 4.18 is the minimum for some features). On the failed pod's node:
 
 ```bash
-NODE=$(kubectl get pod -n <NS> -l app.kubernetes.io/component=profiler -o jsonpath='{.items[0].spec.nodeName}')
+NODE=$(kubectl get pod -n <NS> -l component=profiler -o jsonpath='{.items[0].spec.nodeName}')
 kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}'
 ```
 
@@ -130,7 +131,7 @@ Fix: ask the cluster admin to add a SELinux policy exception, or relabel the pro
 
 ##### Claude runs
 ```bash
-kubectl describe pod -n <NS> -l app.kubernetes.io/component=profiler 2>/dev/null \
+kubectl describe pod -n <NS> -l component=profiler 2>/dev/null \
   | grep -A2 -iE 'failed.*pull|imagepullbackoff|errimagepull|unauthorized'
 ```
 
@@ -148,9 +149,9 @@ Three usual causes:
 
 ##### Claude runs
 ```bash
-kubectl describe pod -n <NS> -l app.kubernetes.io/component=profiler \
+kubectl describe pod -n <NS> -l component=profiler \
   | grep -A2 -iE 'oomkilled|exit code: 137|last state'
-kubectl top pods -n <NS> -l app.kubernetes.io/component=profiler 2>/dev/null
+kubectl top pods -n <NS> -l component=profiler 2>/dev/null
 ```
 
 If `Last State: Terminated` with `Reason: OOMKilled` (or exit code 137), the agent's memory limit is too low for the workload it's seeing. Common drivers:
@@ -192,7 +193,7 @@ Agent is running, CPU profiles appear in the UI, but no GPU traces. The agent is
 
 ##### Claude runs
 ```bash
-POD=$(kubectl get pods -n <NS> -l app.kubernetes.io/component=profiler -o name | head -1)
+POD=$(kubectl get pods -n <NS> -l component=profiler -o name | head -1)
 kubectl logs -n <NS> "$POD" --tail=2000 | grep -E 'Intercepted.*zymtrace.*implant' | head -3
 ```
 
@@ -204,9 +205,9 @@ level=info msg="Intercepted zymtrace implant at /proc/576236/root//var/lib/zymtr
 
 If the search is empty, **no workload is being GPU-profiled**. Walk the workload-side checks:
 
-1. **`cudaProfiler.enabled: true`** in the agent's values? `helm get values <REL> -n <NS> | grep -A1 cudaProfiler`. If not, enable it and `helm upgrade --install ... --reset-then-reuse-values --atomic`. (This one switch extracts both the CUDA and ROCm libraries.)
+1. **GPU library mount on the DaemonSet?** `kubectl get ds <PREFIX>-profiler -n <NS> -o jsonpath='{.spec.template.spec.volumes[*].name}' | grep zymtrace-cuda-profiler` — present once `cudaProfiler.enabled: true` (NVIDIA) or `rocmProfiler.enabled: true` (AMD) took effect; either one mounts the directory where the agent extracts both the CUDA and ROCm libraries. Empty → check `helm get values <REL> -n <NS> | grep -A1 -E 'cudaProfiler|rocmProfiler'`. Neither set → enable the one for the GPU vendor. Only `rocmProfiler` set → this chart predates it and ignores the key: set `cudaProfiler.enabled: true` (it covers AMD on older charts) or upgrade the chart. Then `helm upgrade --install ... --reset-then-reuse-values --atomic`.
 2. **Library on the host?** `kubectl debug node/<gpu-node> -it --image=busybox -- ls /host/var/lib/zymtrace/profiler` (needs node-debugger RBAC). Should contain `libzymtracecudaprofiler.so` (NVIDIA) or `libzymtracerocmprofiler.so` + `librocprofiler-sdk.so.1` (AMD). Absent → the agent didn't extract it; restart the DaemonSet pod on that node.
-3. **NVIDIA with automatic injection?** Check the rule under **Settings → Agent Config → CUDA Profiler** in the UI: **Inject CUDA Profiler** is on and its process query actually matches the workload (same container / namespace / executable names as in the query bar). If there's no rule, use manual injection (next steps) or ask the user to add one.
+3. **NVIDIA, attached from the UI?** Check the rule under **Settings → Agent Config → CUDA Profiler**: **Attach (fallback) → Attach without env variable** is on and its CEL expression actually matches the workload (same container / namespace / executable names as in the query bar). If there's no rule, use the env var (next steps) or ask the user to add one. Also check no matching rule sets **Profiler state → CUDA profiling** to **Stopped** — that ends profiling in matching processes, however the profiler was loaded.
 4. **Workload has the env var?** NVIDIA: `kubectl get pod <gpu-workload> -n <ws-ns> -o jsonpath='{.spec.containers[*].env[?(@.name=="CUDA_INJECTION64_PATH")]}'`. AMD: the same for **both** `ROCP_TOOL_LIBRARIES` and `ROCPROFILER_REGISTER_LIBRARY`. Empty → patch the workload's pod spec.
 5. **Workload has the volume mount?** Same pod, look for `mountPath: /var/lib/zymtrace/profiler` or `/opt/zymtrace/profiler`, and check the env var points inside it. Missing → patch the workload spec.
 6. **Library loaded?** Add `RUST_LOG=zymtracecudaprofiler=info` + `ZYMTRACE_CUDAPROFILER__QUIET=false` (AMD: `RUST_LOG=zymtracerocmprofiler=info` + `ZYMTRACE_ROCMPROFILER__QUIET=false`) to the workload and check its logs for the profiler's startup line.
@@ -231,15 +232,16 @@ Docs: <https://docs.zymtrace.com/features/off-cpu-profiling>
 
 ## No straggler or NCCL data
 
-Straggler detection is **off by default** (Beta) and NVIDIA/NCCL only — RCCL/AMD is unsupported. First confirm the workload is GPU-profiled at all ([§ No GPU profiles](#no-gpu-profiles)) if the user also wants the CUDA flamegraph drill-down.
+Straggler detection is **off by default** (Beta). NVIDIA uses NCCL metrics (`ZYMTRACE_CUDAPROFILER__NCCL=true`, NCCL 2.27+); AMD uses RCCL metrics (`ZYMTRACE_ROCMPROFILER__RCCL=true`, RCCL from ROCm 7.1+). Both report the same `nccl.*` metric keys. First confirm the workload is GPU-profiled at all ([§ No GPU profiles](#no-gpu-profiles)) if the user also wants the CUDA or ROCm flamegraph drill-down.
 
 1. **NCCL metrics arriving?** Via MCP, run `discover_metrics` on the project and look for `nccl.` metrics (`nccl.exec_time`, `nccl.bus_bandwidth`, …). Present → collection works; an empty page is a detection question (step 5). Absent → continue.
-2. **Env var on every rank?** `kubectl get pod <rank-pod> -n <ws-ns> -o jsonpath='{.spec.containers[*].env[?(@.name=="ZYMTRACE_CUDAPROFILER__NCCL")]}'` on **each** pod of the job — it must be `true` on every process (torchrun/`srun` propagate it; separately launched pods don't). Missing on some ranks → those ranks report nothing.
-3. **Injected via `CUDA_INJECTION64_PATH` but enabled only in the UI?** The **NCCL collection** override in an Agent Config rule's GPU Profiler Config applies **only to auto-injected processes**; processes loading the profiler via `CUDA_INJECTION64_PATH` ignore it → set the env var on the workload.
-4. **NCCL ≥ 2.27?** `kubectl exec <rank-pod> -n <ws-ns> -- python -c "import torch; print(torch.cuda.nccl.version())"` — e.g. `(2, 29, 2)`. Older → upgrade NCCL / the framework image.
+2. **Env var on every rank?** NVIDIA: `kubectl get pod <rank-pod> -n <ws-ns> -o jsonpath='{.spec.containers[*].env[?(@.name=="ZYMTRACE_CUDAPROFILER__NCCL")]}'` on **each** pod of the job (AMD: `ZYMTRACE_ROCMPROFILER__RCCL`) — it must be `true` on every process (torchrun/`srun` propagate it; separately launched pods don't). Missing on some ranks → those ranks report nothing. AMD settings are env vars only, so the AMD job must be restarted after setting it.
+3. **NCCL collection turned on by rule (NVIDIA)?** A CUDA Profiler rule's **GPU profiler config → Profiling → NCCL collection** applies to every matching process running the CUDA profiler, including ones started with `CUDA_INJECTION64_PATH`. Check the rule's CEL expression matches every rank and that no other matching rule turns it off. If the job was already running and still reports nothing, look for `NCCL is loaded but never initialized the profiler plugin` in the workload's log (AMD: `RCCL is loaded but never initialized the profiler plugin`) → restart the job once.
+4. **NCCL ≥ 2.27 (NVIDIA) / ROCm ≥ 7.1 (AMD)?** `kubectl exec <rank-pod> -n <ws-ns> -- python -c "import torch; print(torch.cuda.nccl.version())"` — e.g. `(2, 29, 2)`. On AMD, check the ROCm version of the job's image (`cat /opt/rocm/.info/version`); RCCL must come from ROCm 7.1 or newer. Older → upgrade the framework image.
 5. **Metrics flow but no stragglers?** Expected when: the job's communicators have **< 3 ranks** (2-rank and single-GPU jobs are never evaluated — `nccl_stragglers` returns `communicators_evaluated: 0`, i.e. not measured); or no rank was late in **≥ 2 consecutive 60 s windows** (one-window blips aren't flagged). Only collectives count — point-to-point `Send`/`Recv` isn't covered.
+6. **AMD: looking at the right tab?** AMD results are on **GPU Stragglers → AMD**; the MCP tools take `gpu_vendor: amd`. **Possible causes** are only checked on NVIDIA GPUs, so on AMD `nccl_causes` returns nothing to check — that's "not measured", not a fault.
 
-Once data flows, analysis lives in [`optimize-gpu-workloads`](../optimize-gpu-workloads/SKILL.md#multi-gpu-jobs-stragglers-and-slow-collectives). Setup recipes: [install reference § GPU features](../install-zymtrace-profiler/reference.md#gpu-features-straggler-detection-model-shapes-timeline). Docs: <https://docs.zymtrace.com/gpu/nvidia/nccl>
+Once data flows, analysis lives in [`optimize-gpu-workloads`](../optimize-gpu-workloads/SKILL.md#multi-gpu-jobs-stragglers-and-slow-collectives). Setup recipes: [install reference § GPU features](../install-zymtrace-profiler/reference.md#gpu-features-straggler-detection-model-shapes-timeline). Docs: <https://docs.zymtrace.com/gpu/nvidia/nccl> · AMD: <https://docs.zymtrace.com/gpu/amd/gpu-metrics#rccl-straggler-detection>
 
 ---
 
@@ -247,8 +249,8 @@ Once data flows, analysis lives in [`optimize-gpu-workloads`](../optimize-gpu-wo
 
 Model shapes are **off by default** (Beta) and need two switches.
 
-1. **Env var on the workload?** `kubectl get pod <gpu-workload> -n <ws-ns> -o jsonpath='{.spec.containers[*].env[?(@.name=="ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED")]}'` (AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED`). Must be `true`, next to a working GPU profiler ([§ No GPU profiles](#no-gpu-profiles)).
-2. **Auto-injected workload?** The Agent Config **GPU Profiler Config** doesn't expose model-shape settings yet — auto-injected processes still need the env var on the workload.
+1. **Turned on for the workload?** Env var: `kubectl get pod <gpu-workload> -n <ws-ns> -o jsonpath='{.spec.containers[*].env[?(@.name=="ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED")]}'` (AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED`) must be `true`. On NVIDIA, a CUDA Profiler rule can turn it on instead (step 2). Either way it needs a working GPU profiler ([§ No GPU profiles](#no-gpu-profiles)).
+2. **Enabled by rule (NVIDIA)?** Check **Settings → Agent Config → CUDA Profiler** for a rule with **GPU profiler config → Profiling → Model shape** on whose CEL expression matches the workload, and that no other matching rule turns it off. AMD has no rule for this: it needs the env var and a restart.
 3. **Models page hidden?** **Settings → Feature Flags → Models** must be on. Model Layer frames in the flamegraph don't depend on it.
 4. **"No models seen in this time range"** → no PyTorch model was loaded in a profiled process in range, or extraction isn't enabled for that process (step 1). **"Shape not stored yet"** → retry shortly. To check without the UI: `bash ${CLAUDE_PLUGIN_ROOT}/skills/optimize-gpu-workloads/scripts/model-shapes.sh <gateway-url> <project-id> <start-ms> <end-ms> --query 'host.name == "<host>"'` lists the models recorded for that scope and window (an empty list means none were recorded).
 
@@ -267,7 +269,7 @@ Docs: <https://docs.zymtrace.com/gpu/models>
 The timeline needs **high-resolution profiling**, which is off by default and on only while a short-lived rule is active (NVIDIA only; AMD isn't supported in the UI).
 
 1. **"No high-resolution data in this range"** → high-res wasn't active for those hosts then. Check **Settings → Agent Config → CUDA Profiler** for a **High-resolution profiling** rule whose CEL matches the scope and hasn't expired, then pick a range inside it.
-2. **Workload GPU-profiled?** High-res applies only to processes running the zymtrace GPU profiler library (manual or auto injection) → [§ No GPU profiles](#no-gpu-profiles).
+2. **Workload GPU-profiled?** High-res applies only to processes running the zymtrace GPU profiler library (env var or automatic profiling) → [§ No GPU profiles](#no-gpu-profiles).
 3. **GPU busy during the window?** Idle GPUs produce no events — send traffic while the rule is active.
 4. **"Too many events to load"** → the brushed window exceeds 1,000,000 events; pick a shorter window or narrow the query.
 
@@ -287,7 +289,7 @@ The profiler can't find `libnvidia-ml.so` to collect GPU metrics. (CUDA profilin
 
 ##### Claude runs
 ```bash
-POD=$(kubectl get pods -n <NS> -l app.kubernetes.io/component=profiler -o name | head -1)
+POD=$(kubectl get pods -n <NS> -l component=profiler -o name | head -1)
 kubectl exec -n <NS> "$POD" -- find / -name 'libnvidia-ml*' 2>/dev/null | head -5
 ```
 
@@ -307,9 +309,40 @@ Drop `--nvml-auto-scan` once you have the path — it's only useful for first-in
 
 ---
 
+## AMD SMI library not found
+
+No AMD GPU metrics, and the agent logs:
+```
+failed to load AMD SMI library: ...
+Unable to initialize AMD SMI after N retries
+```
+
+The agent can't load `libamd_smi.so` to collect AMD GPU metrics. (ROCm kernel profiling doesn't depend on AMD SMI — only the metrics path is broken.) Unlike NVML, **there is no auto-scan**: the agent only tries `--amdsmi-path` and the standard paths `/opt/rocm/lib`, `/opt/rocm/lib64`, `/usr/lib`, `/usr/lib64`, locally and on the host via `/proc/1/root`.
+
+##### Claude runs
+```bash
+POD=$(kubectl get pods -n <NS> -l component=profiler -o name | head -1)
+kubectl exec -n <NS> "$POD" -- sh -c 'find /proc/1/root/opt /proc/1/root/usr -name "libamd_smi.so*" -o -name "libdrm_amdgpu.so*" 2>/dev/null' | head -5
+```
+
+If nothing is found, ROCm (or at least AMD SMI) isn't installed on the host — install the ROCm runtime / AMD GPU driver first. If a path is found, set it explicitly (host path, without the `/proc/1/root` prefix):
+
+```yaml
+profiler:
+  args:
+    - "-collection-agent=..."
+    - "--enable-gpu-metrics"
+    - "--amdsmi-path=/opt/rocm-7.1.0/lib/libamd_smi.so"          # use the path found above
+    - "--libdrm-path=/opt/amdgpu/lib/x86_64-linux-gnu/libdrm_amdgpu.so.1"   # only if GPU names / memory metrics are missing
+```
+
+Re-apply via `helm upgrade --install ... --reset-then-reuse-values --atomic`. Without libdrm, activity, power, temperature and clock metrics still work, but GPU names, memory metrics and driver info are missing.
+
+---
+
 ## PC sampling produces nothing
 
-The customer enabled PC sampling on a workload but the UI shows no SASS / stall data.
+The customer enabled PC sampling on a workload but the UI shows no instruction / stall data.
 
 ##### Claude runs
 ```bash
@@ -319,7 +352,7 @@ kubectl get pod "$WORKLOAD_POD" -n "$WORKLOAD_NS" -o jsonpath='{.spec.containers
 kubectl get pod "$WORKLOAD_POD" -n "$WORKLOAD_NS" -o jsonpath='{range .spec.containers[*].env[?(@.name=="ZYMTRACE_CUDAPROFILER__ENABLE_PC_SAMPLING")]}{.value}{"\n"}{end}'
 ```
 
-Two requirements that must both hold:
+**NVIDIA** — two requirements that must both hold:
 
 1. The workload container must have `securityContext.privileged: true`, **or** be started under `sudo` if it's bare-metal.
 2. `ZYMTRACE_CUDAPROFILER__ENABLE_PC_SAMPLING=true` must be set on the workload (not the agent).
@@ -335,6 +368,14 @@ If `RmProfilingAdminOnly=1`, NVIDIA's admin-only restriction is in effect. Optio
 - Run the workload as root inside the privileged container (usually already the case).
 - Lift the restriction host-wide via `/etc/modprobe.d/` (driver reload required). Full procedure: [install-zymtrace-profiler reference.md § PC sampling](../install-zymtrace-profiler/reference.md#pc-sampling).
 
+**AMD** — check on the workload:
+
+1. `ROCPROFILER_PC_SAMPLING_BETA_ENABLED=ON` is set — ROCprofiler's own gate; without it no samples are taken. (It accepts AMD's warning that PC sampling can freeze the hardware; confirm the user enabled it knowingly.)
+2. `ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING` isn't `false` (unset is fine — it's attempted when the gate allows it).
+3. The workload was restarted after setting them — AMD settings are read at process start only.
+4. The GPU and driver expose **stochastic PC sampling** through ROCprofiler. If not, the profiler logs a warning and keeps profiling kernels; turn on its console output (`RUST_LOG=zymtracerocmprofiler=info`, `ZYMTRACE_ROCMPROFILER__QUIET=false`) to see it.
+5. Samples but no instruction names → the workload is missing `libamd_comgr`, which the disassembly needs.
+
 ---
 
 ## License rejected
@@ -347,7 +388,7 @@ Agent logs report:
 
 ##### Claude runs
 ```bash
-POD=$(kubectl get pods -n <NS> -l app.kubernetes.io/component=profiler -o name | head -1)
+POD=$(kubectl get pods -n <NS> -l component=profiler -o name | head -1)
 kubectl logs -n <NS> "$POD" --tail=200 | grep -iE 'license|forbidden|unauthorized' | head -10
 ```
 

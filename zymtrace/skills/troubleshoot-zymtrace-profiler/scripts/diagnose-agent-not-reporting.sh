@@ -6,8 +6,8 @@
 #   - CrashLoopBackOff
 #   - ImagePullBackOff
 #   - OOMKilled / restart cycle
-#   - No GPU profiles (CUDA injection check)
-#   - NVML library not found
+#   - No GPU profiles (CUDA / ROCm library load check)
+#   - NVML or AMD SMI library not found
 #   - License rejected
 #
 # Uses only kubectl + helm. No node-shell, no jq.
@@ -53,11 +53,11 @@ fi
 
 # ---------------------------------------------------------------------------
 section "Pod status (per node)"
-kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler -o wide 2>&1
+kubectl get pods -n "$NS" -l component=profiler -o wide 2>&1
 
 # ---------------------------------------------------------------------------
 section "Non-Running pods — what's wrong?"
-bad_pods=$(kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler --no-headers 2>/dev/null \
+bad_pods=$(kubectl get pods -n "$NS" -l component=profiler --no-headers 2>/dev/null \
   | awk '$3 != "Running" {print $1}')
 if [ -z "$bad_pods" ]; then
   ok "all pods Running"
@@ -92,7 +92,7 @@ fi
 
 # ---------------------------------------------------------------------------
 section "Recent agent logs (last 80 lines, first Running pod)"
-first_running=$(kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler --no-headers 2>/dev/null \
+first_running=$(kubectl get pods -n "$NS" -l component=profiler --no-headers 2>/dev/null \
   | awk '$3 == "Running" {print $1; exit}')
 
 if [ -z "$first_running" ]; then
@@ -110,7 +110,7 @@ else
     warn "connecting to the gateway, not accepted yet"
   fi
   if echo "$LOGS" | grep -qE 'Intercepted.*zymtrace.*implant'; then
-    ok "GPU implant intercepted (CUDA workload is being profiled)"
+    ok "GPU implant intercepted (a GPU workload is being profiled)"
   fi
 
   if echo "$LOGS" | grep -qiE 'license.*(expired|invalid)|forbidden|unauthorized|not allowed to start'; then
@@ -127,26 +127,44 @@ else
   if echo "$LOGS" | grep -qiE 'failed to load nvml|could not find libnvidia-ml'; then
     err "NVML library not found → § NVML library not found"
   fi
+  if echo "$LOGS" | grep -qiE 'failed to load AMD SMI library|unable to initialize AMD SMI'; then
+    err "AMD SMI library not found → § AMD SMI library not found"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
 section "GPU profiling configuration"
-gpu_enabled=$(helm get values "$RELEASE" -n "$NS" 2>/dev/null | grep -A1 cudaProfiler | grep -E 'enabled:\s*true')
+gpu_values=$(helm get values "$RELEASE" -n "$NS" 2>/dev/null)
+cuda_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 cudaProfiler | grep -E 'enabled:\s*true')
+rocm_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 rocmProfiler | grep -E 'enabled:\s*true')
+# The values only say what was asked for. A chart that predates rocmProfiler ignores that key,
+# so check what the DaemonSet actually mounts.
+gpu_mount=$(kubectl get ds -n "$NS" "${PREFIX}-profiler" \
+  -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -o 'zymtrace-cuda-profiler' | head -1)
 
-if [ -z "$gpu_enabled" ]; then
-  note "cudaProfiler is disabled — CPU profiling only. If the customer expects GPU profiles, enable it in the values file."
+if [ -z "$gpu_mount" ] && [ -z "${cuda_enabled}${rocm_enabled}" ]; then
+  note "cudaProfiler and rocmProfiler are disabled — CPU profiling only. If the customer expects GPU profiles, enable cudaProfiler (NVIDIA) or rocmProfiler (AMD) in the values file."
+elif [ -z "$gpu_mount" ]; then
+  err "GPU profiling is enabled in the values, but the DaemonSet has no GPU profiler library mount"
+  if [ -z "$cuda_enabled" ]; then
+    warn "  this chart version ignores rocmProfiler.enabled — set cudaProfiler.enabled: true"
+    warn "  (it covers AMD on older charts) or upgrade the chart, then re-apply"
+  fi
 else
-  ok "cudaProfiler enabled"
+  [ -n "$cuda_enabled" ] && ok "cudaProfiler enabled (NVIDIA)"
+  [ -n "$rocm_enabled" ] && ok "rocmProfiler enabled (AMD)"
+  ok "DaemonSet mounts the GPU profiler library directory"
   # Check whether any workload has been intercepted yet
-  intercepts=$(kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler -o name 2>/dev/null \
+  intercepts=$(kubectl get pods -n "$NS" -l component=profiler -o name 2>/dev/null \
     | while read p; do
         kubectl logs -n "$NS" "$p" --tail=2000 2>/dev/null | grep -c 'Intercepted.*zymtrace.*implant' || true
       done | awk '{s+=$1} END {print s+0}')
   if [ "$intercepts" -gt 0 ]; then
-    ok "$intercepts CUDA workload(s) intercepted across the DaemonSet"
+    ok "$intercepts GPU workload(s) intercepted across the DaemonSet"
   else
-    warn "no CUDA workload interceptions yet → § No GPU profiles in SKILL.md"
-    warn "  the workload (not the agent) needs CUDA_INJECTION64_PATH + the host-path mount"
+    warn "no GPU workload interceptions yet → § No GPU profiles in SKILL.md"
+    warn "  the workload (not the agent) needs the host-path mount plus CUDA_INJECTION64_PATH (NVIDIA)"
+    warn "  or ROCP_TOOL_LIBRARIES + ROCPROFILER_REGISTER_LIBRARY (AMD, restart required)"
   fi
 fi
 

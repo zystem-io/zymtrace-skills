@@ -222,5 +222,5 @@ end with the follow-up question.
 Ground every recommendation in returned data (kernel names, percentages, hot stacks) — never
 fabricate. For a GPU workload, never call it done after one view. Never recommend enabling PC
 sampling (requires `privileged: true`) without flagging the security implication. Never create
-or change agent-config rules (high-resolution profiling, NCCL collection, automatic injection)
+or change agent-config rules (high-resolution profiling, NCCL collection, automatic profiling)
 while running unattended — propose them in the recap instead.

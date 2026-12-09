@@ -20,11 +20,13 @@
 #   gpu       Physical GPUs in host order (GPU0..), their NUMA node (? = not reported or a
 #             mask too wide to decode), NVLinks grouped by type
 #             and version (Switch = to an NVSwitch, Gpu = direct, Inactive = down), and their row
-#             of the connection matrix (as `nvidia-smi topo -m`: SELF, NV<n> = n NVLinks,
+#             of the connection matrix. NVIDIA, as `nvidia-smi topo -m`: SELF, NV<n> = n NVLinks,
 #             PIX/PXB = PCIe switch, PHB = PCIe host bridge, NODE = across host bridges in one
-#             NUMA node, SYS = across NUMA nodes). MIG instances are listed under their GPU.
-#   placement Per profiled process and GPU: the CPUs its CUDA work ran on in the window, and the
-#             ones outside the GPU's NUMA node (empty = well placed).
+#             NUMA node, SYS = across NUMA nodes. AMD: SELF, XGMI = Infinity Fabric, PCIE = PCIe
+#             (no locality grades); the nvlink column is "none" on AMD GPUs.
+#             MIG instances are listed under their GPU.
+#   placement Per profiled process and GPU: the CPUs its CUDA or ROCm work ran on in the window,
+#             and the ones outside the GPU's NUMA node (empty = well placed).
 #   stalls    PC-sampling stall categories in the window, host-wide and per GPU (only when PC
 #             sampling is on).
 #

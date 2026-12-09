@@ -26,7 +26,7 @@ installed and python3 otherwise; with neither, they stop and say how to install 
 | One GPU holding back a multi-GPU job | [`optimize-gpu-workloads` § Multi-GPU jobs](../optimize-gpu-workloads/SKILL.md#multi-gpu-jobs-stragglers-and-slow-collectives) |
 
 Limits: NVIDIA CUDA only (the AMD timeline is on the roadmap). Only processes that run the zymtrace
-GPU profiler (manual `CUDA_INJECTION64_PATH` or automatic injection) produce timeline data.
+GPU profiler (`CUDA_INJECTION64_PATH` or automatic profiling) produce timeline data.
 
 ## Pre-flight
 

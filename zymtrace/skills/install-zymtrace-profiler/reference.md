@@ -43,7 +43,7 @@ docker run --cgroupns=host --pid=host --privileged --net=host \
 ```
 
 Notes:
-- The `-v /var/lib/zymtrace/profiler:/opt/zymtrace-cuda-profiler` mount is **required for GPU profiling** — the container extracts `libzymtracecudaprofiler.so` to this host path, and your GPU workloads later mount the same path with `CUDA_INJECTION64_PATH` set.
+- The `-v /var/lib/zymtrace/profiler:/opt/zymtrace-cuda-profiler` mount is **required for GPU profiling** — the container extracts the CUDA and ROCm profiler libraries to this host path, and your GPU workloads later mount the same path and load them (`CUDA_INJECTION64_PATH` on NVIDIA, `ROCP_TOOL_LIBRARIES` + `ROCPROFILER_REGISTER_LIBRARY` on AMD).
 - Use `:443` + drop `--disable-tls` when pointing at an HTTPS endpoint (e.g. `--collection-agent zymtrace.example.com:443`).
 - For **CPU-only** profiling, drop both `-v /var/lib/zymtrace/profiler:/opt/zymtrace-cuda-profiler` and the `--enable-gpu-metrics --nvml-auto-scan` flags.
 - `--nvml-auto-scan` is fine for first install. Switch to `--nvml-path=/path/to/libnvidia-ml.so` once you know the path (saves startup scan).
@@ -136,6 +136,16 @@ If the customer is on CUDA 11.x, recommend either:
 1. CPU-only profiling now, upgrade CUDA later.
 2. Pause the install until they bump the CUDA toolkit and driver.
 
+### ROCm version requirement (AMD)
+
+AMD GPU profiling requires **ROCm 7.x or higher** on **x86_64**; RCCL straggler detection needs **ROCm 7.1 or higher**. Check the version the workload image ships:
+
+```bash
+kubectl exec -n <NS> <amd-gpu-pod> -- cat /opt/rocm/.info/version
+```
+
+Older than 7.x → offer CPU-only profiling until the image moves to ROCm 7.x.
+
 ---
 
 ## NVML library path
@@ -162,13 +172,28 @@ After auto-scan, the profiler logs the discovered path — grep for it:
 kubectl logs -n <NS> <profiler-pod> | grep -i nvml
 ```
 
+### AMD SMI library path (AMD GPU metrics)
+
+AMD GPU metrics come from AMD SMI (`libamd_smi.so`), plus `libdrm_amdgpu.so.1` for GPU names, memory metrics and driver info. **There is no auto-scan for AMD.** The agent tries the standard paths, locally and on the host through `/proc/1/root`: `/opt/rocm/lib`, `/opt/rocm/lib64`, `/usr/lib`, `/usr/lib64`.
+
+| Flag | Behavior |
+|------|---------|
+| `--amdsmi-path=/path/to/libamd_smi.so` | Explicit AMD SMI path, tried before the standard paths. Needed when ROCm is installed outside `/opt/rocm` (e.g. a versioned prefix only). |
+| `--libdrm-path=/path/to/libdrm_amdgpu.so.1` | Explicit libdrm path. Without libdrm, activity, power, temperature and clock metrics still work, but GPU names, memory metrics and driver info are missing. |
+
+To find them on the host from the profiler pod:
+```bash
+kubectl exec -n <NS> <profiler-pod> -- sh -c 'find /proc/1/root/opt /proc/1/root/usr -name "libamd_smi.so*" -o -name "libdrm_amdgpu.so*" 2>/dev/null'
+```
+Pass the host path without the `/proc/1/root` prefix; the agent also tries it under `/proc/1/root`.
+
 ---
 
 ## PC sampling
 
-PC sampling is the **deepest GPU profiling mode** zymtrace offers — it captures stall reasons, SASS-level disassembly, and memory offsets per kernel. This is the level you reach for when you need to know *exactly* which instruction is bottlenecked.
+PC sampling is the **deepest GPU profiling mode** zymtrace offers — it captures stall reasons and instruction-level disassembly per kernel (SASS on NVIDIA, AMD ISA on AMD). This is the level you reach for when you need to know *exactly* which instruction is bottlenecked.
 
-It's off by default not because it's risky, but because NVIDIA requires the **workload process** to start with elevated privileges to enable it. So enabling it is a per-workload decision, not a profiler-agent setting. The agent's CUDA library is already installed and ready — turning on PC sampling is a flag the workload sets.
+It's off by default, and each vendor gates it differently. **NVIDIA** requires the **workload process** to start with elevated privileges. **AMD** requires ROCprofiler's beta gate, which AMD warns can freeze the hardware (see [§ AMD (ROCm)](#amd-rocm)). Either way, enabling it is a per-workload decision, not a profiler-agent setting — the agent's libraries are already installed and ready; turning on PC sampling is something the workload sets.
 
 ### How NVIDIA gates it
 
@@ -211,6 +236,22 @@ sudo update-initramfs -u && sudo reboot
 ```
 After that, PC sampling works without the `privileged: true` / `sudo` per workload.
 
+### AMD (ROCm)
+
+AMD PC sampling needs a GPU and driver that expose **stochastic PC sampling** through ROCprofiler. Kernel profiling still works where it's unavailable. Set on the **workload**, next to the ROCm library variables, before it starts:
+
+```bash
+export ROCPROFILER_PC_SAMPLING_BETA_ENABLED=ON
+export ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING=true
+```
+
+- **Hardware risk.** AMD's ROCprofiler-SDK docs warn that PC sampling is a beta feature that can cause **unexpected hardware freezes**, recoverable only by a **cold restart** (power cycle). `ROCPROFILER_PC_SAMPLING_BETA_ENABLED=ON` accepts that risk — it's not a compatibility switch. Enable only where the user can tolerate the disruption, and always with explicit confirmation.
+- `ROCPROFILER_PC_SAMPLING_BETA_ENABLED` is ROCprofiler's own gate. If `ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING` is unset, zymtrace attempts PC sampling when the gate allows it; `false` disables it. If sampling can't be enabled, the profiler logs a warning and keeps profiling kernels.
+- The workload needs `libamd_comgr` for instruction disassembly; without it, samples have no instruction mnemonics. `ZYMTRACE_ROCMPROFILER__ENABLE_PC_OFFSETS=true` adds instruction-offset frames (hidden by default).
+- The flamegraph then shows AMD ISA instructions under each kernel (`s_waitcnt`, `buffer_load_*`, `s_barrier`, `v_mfma_*`) and stall reasons below them (`waitcnt`, `arbiter`, `barrier`).
+
+Docs: <https://docs.zymtrace.com/gpu/amd/gpu-metrics#pc-sampling>
+
 ### When to use it
 
 Recommend **freely in dev/staging** where the workload pods already run with elevated privs or where convenience trumps least-privilege. In production, enable **on demand** when you need to chase a specific kernel-level bottleneck — flip the workload, capture for a few minutes, flip it back.
@@ -239,18 +280,20 @@ This is **also useful for customer demos** — short, predictable, no model weig
 
 ## Profiling real workloads (training and inference)
 
-Installing the profiler agent gets it running on every node — that's the eBPF profiler for CPU code. **GPU profiling additionally requires the GPU profiler library to be loaded into the workload process.** There are two ways to do that.
+Installing the profiler agent gets it running on every node — that's the eBPF profiler for CPU code. **GPU profiling additionally requires the GPU profiler library to be loaded into the workload process.** There are two ways to do that: the env vars (recommended), or, on NVIDIA, attaching from the UI.
 
-### Automatic injection via the UI (NVIDIA, recommended)
+### Attach without the env var, via the UI (NVIDIA, fallback)
 
-On NVIDIA, the profiler can inject the CUDA profiler into matching processes itself — no manifest or env-var changes on the workload. In the zymtrace UI: **Settings → Agent Config → CUDA Profiler → Add Rule**, set a process query (CEL — the same syntax as the query bar, e.g. a container, namespace, or executable), and turn on **Inject CUDA Profiler**. The **GPU Profiler Config** setting on the same tab takes the `ZYMTRACE_CUDAPROFILER__*` options. Rules apply on the fly; no profiler or workload restart. At initial setup, also add the **NCCL collection** override (Enabled) to the same rule, so straggler detection is on from the start. Model shapes aren't in the rule yet; they need `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` on the workload ([§ GPU features](#gpu-features-straggler-detection-model-shapes-timeline)).
+On NVIDIA, the profiler can load the CUDA profiler into matching processes itself — no manifest or env-var changes on the workload. Use it for processes you can't relaunch with `CUDA_INJECTION64_PATH`: the UI marks it **Experimental**, and setting the env var is the recommended, more stable path. In the zymtrace UI: **Settings → Agent Config → CUDA Profiler → Add rule**, set a CEL expression (the same syntax as the query bar, e.g. a container, namespace, or executable), and turn on **Attach (fallback) → Attach without env variable**. Rules apply on the fly; no profiler or workload restart.
 
-- **NVTX is not captured in this mode.** If the user needs NVTX ranges, use manual injection.
-- **AMD (ROCm) has no automatic injection** — ROCm workloads must be started with the env vars below.
+The same rule carries the profiler's settings. **GPU profiler config** (tabs **Profiling**, **Sampling**, **Debugging & output**, **Advanced**) takes the `ZYMTRACE_CUDAPROFILER__*` options and applies to **every matching process running the CUDA profiler**, whether it was attached or started with `CUDA_INJECTION64_PATH`. At initial setup, turn on **NCCL collection** and **Model shape** there, or set the env vars ([§ GPU features](#gpu-features-straggler-detection-model-shapes-timeline)).
 
-Docs: <https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads#automatic-injection>
+- **NVTX is not captured when attached this way.** If the user needs NVTX ranges, use the env vars.
+- **AMD (ROCm) has no attach or rule-based settings yet** — ROCm workloads must be started with the env vars below.
 
-### Manual injection via env vars
+Docs: <https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads#automatic-profiling>
+
+### Manual profiling via env vars (recommended)
 
 | GPU | Set on the workload | Library (host path the DaemonSet populates: `/var/lib/zymtrace/profiler`; binary install: `/opt/zymtrace/profiler`) |
 |---|---|---|
@@ -259,7 +302,7 @@ Docs: <https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads#automa
 
 The same variables enable profiling for every framework: PyTorch, DDP, FSDP, DeepSpeed, Megatron, JAX, vLLM, SGLang, Dynamo-Triton, TensorRT-LLM, custom CUDA/HIP code. The variation between training and inference is mostly *where* you set them (Slurm prolog, k8s pod spec, Docker `-e`). The ROCm profiler can't attach to an already-running process — restart the workload with the variables set.
 
-**At initial setup, turn on straggler detection and model shapes by default** next to the injection variable: `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` on NVIDIA, `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true` on AMD. The examples below include them. Details and caveats: [§ GPU features](#gpu-features-straggler-detection-model-shapes-timeline).
+**At initial setup, turn on straggler detection and model shapes by default** next to the profiler library variable: `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` on NVIDIA, `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true` on AMD. The examples below include them. Details and caveats: [§ GPU features](#gpu-features-straggler-detection-model-shapes-timeline).
 
 ### Training jobs (the env-var-and-done case)
 
@@ -335,7 +378,7 @@ Inference engines use the same variables. The docs have a tested page per engine
 | NVIDIA Dynamo-Triton | ✓ | — | <https://docs.zymtrace.com/install/profiler/profiling-inference-engines/dynamo-triton> | <https://gist.github.com/iogbole/2fda4ed7e53f70beb2df949d3eb320ef> |
 | TensorRT-LLM | ✓ | — | <https://docs.zymtrace.com/install/profiler/profiling-inference-engines/tensorrt-llm> | <https://gist.github.com/iogbole/2cba56573253f0f9e1caf86d1953929e> |
 
-The pod-spec pattern every engine page uses, plus the two default feature variables (NVIDIA shown; for AMD swap the injection variable for the two ROCm ones above, use `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED` and drop the NCCL one, and use `amd.com/gpu` as the GPU resource):
+The pod-spec pattern every engine page uses, plus the two default feature variables (NVIDIA shown; for AMD swap `CUDA_INJECTION64_PATH` for the two ROCm variables above, use `ZYMTRACE_ROCMPROFILER__RCCL` and `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED`, and use `amd.com/gpu` as the GPU resource):
 
 ```yaml
 spec:
@@ -372,7 +415,7 @@ Engine-specific notes:
 - **NVIDIA Dynamo-Triton** — NVIDIA only, container image only. Serves a model repository (`--model-repository`); the docs example uses the vLLM backend. Inference on port 8000, metrics on port 8002 (collected by default).
 - **TensorRT-LLM** — NVIDIA only. Docker needs NVIDIA's recommended `--ulimit memlock=-1 --ulimit stack=67108864`. zymtrace collects GPU profiles and GPU metrics; there are no TensorRT-LLM framework metrics.
 - **CUDA and HIP graphs** are supported out of the box; engines use them by default. Don't disable graphs (e.g. `--enforce-eager`) to make profiling work. On NVIDIA, graph launches are sampled (`ZYMTRACE_CUDAPROFILER__GRAPH_SAMPLING__*`, see the env var table). One exception: full-depth **Model Layer** attribution (model shapes) needs `--enforce-eager` — use it only for a short diagnostic run; it changes performance, so never quote eager timings as production numbers. See § GPU features.
-- **PC sampling** (NVIDIA only) is the only reason to add `privileged: true` / `--privileged` to an engine. See § PC sampling.
+- **PC sampling** is the only reason to add `privileged: true` / `--privileged` to an engine (NVIDIA). On AMD it needs ROCprofiler's beta gate instead, with a hardware-freeze risk. See § PC sampling.
 - Kernels are profiled only while the engine is serving requests — send traffic before checking the flamegraph.
 
 **Verify** the library loaded by adding to the engine's environment:
@@ -387,8 +430,8 @@ All three are **off by default** in the profiler (Beta) and none is a profiler c
 
 | Feature | Switch | Requires |
 |---|---|---|
-| GPU straggler detection (NCCL metrics) | `ZYMTRACE_CUDAPROFILER__NCCL=true` on **every process of the job**, or the UI **NCCL collection** override (auto-injection only) | NVIDIA, **NCCL 2.27+**; communicators of ≥3 ranks |
-| Model shapes (Models page, Model Layer frames) | `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` (AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`) + **Settings → Feature Flags → Models** | PyTorch model loaded in a profiled process |
+| GPU straggler detection (NCCL / RCCL metrics) | NVIDIA: `ZYMTRACE_CUDAPROFILER__NCCL=true` on **every process of the job**, or a CUDA Profiler rule's **NCCL collection**. AMD: `ZYMTRACE_ROCMPROFILER__RCCL=true` on every process (env var only) | NVIDIA **NCCL 2.27+**, or AMD **RCCL from ROCm 7.1+**; communicators of ≥3 ranks |
+| Model shapes (Models page, Model Layer frames) | NVIDIA: `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true`, or a CUDA Profiler rule's **Model shape**. AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true` (env var only). Plus **Settings → Feature Flags → Models** | PyTorch model loaded in a profiled process |
 | High-resolution profiling (GPU timeline) | Short-lived Agent Config rule — not an install setting | NVIDIA (UI); see [`analyze-gpu-timeline`](../analyze-gpu-timeline/SKILL.md) |
 
 ### Straggler detection (NCCL)
@@ -430,13 +473,22 @@ export ZYMTRACE_CUDAPROFILER__NCCL="true"
 srun python train.py
 ```
 
-**Auto-injection deployments (UI):** Settings → Agent Config → CUDA Profiler tab → **+ Add Rule** → CEL query → **Inject CUDA Profiler** on → **GPU Profiler Config** → **Add override** → **NCCL collection** → **Enabled** → Add. The rule's GPU Profiler Config applies **only to auto-injected processes** — processes that load the profiler via `CUDA_INJECTION64_PATH` ignore it and need the env var.
+**AMD (RCCL):** set `ZYMTRACE_ROCMPROFILER__RCCL=true` on every process of the job, next to the ROCm library variables, and (re)start it — AMD settings are env vars only. Needs **RCCL from ROCm 7.1 or newer**. Results land on **GPU Stragglers → AMD**. RCCL uses the same `nccl.*` metric keys; the MCP straggler tools take `gpu_vendor: amd`. **Possible causes** are only checked on NVIDIA GPUs so far.
+
+```bash
+env ROCP_TOOL_LIBRARIES=/opt/zymtrace/profiler/libzymtracerocmprofiler.so \
+    ROCPROFILER_REGISTER_LIBRARY=/opt/zymtrace/profiler/librocprofiler-sdk.so.1 \
+    ZYMTRACE_ROCMPROFILER__RCCL="true" \
+    torchrun --nproc-per-node=8 train.py
+```
+
+**From the UI (NVIDIA):** Settings → Agent Config → CUDA Profiler → **Add rule** → CEL expression → **GPU profiler config → Profiling → NCCL collection** on → **Add rule**. It applies to every matching process running the CUDA profiler, including ones started with `CUDA_INJECTION64_PATH`. For processes without the env var, also turn on **Attach without env variable** in the rule. If a job that was already running still reports no NCCL metrics, the CUDA profiler logs `NCCL is loaded but never initialized the profiler plugin` in the workload — restart that job once.
 
 Results land on the **GPU Stragglers** page. Analysis: [`optimize-gpu-workloads`](../optimize-gpu-workloads/SKILL.md#multi-gpu-jobs-stragglers-and-slow-collectives).
 
 ### Model shapes
 
-1. Set `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` next to `CUDA_INJECTION64_PATH` on the workload (same pod-spec / Docker / binary pattern as above). The Agent Config **GPU Profiler Config** does **not** expose model-shape settings yet — auto-injected processes still need the env var on the workload.
+1. Turn model shapes on for the workload: `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` next to `CUDA_INJECTION64_PATH` (same pod-spec / Docker / binary pattern as above), or, on NVIDIA, a CUDA Profiler rule's **GPU profiler config → Profiling → Model shape** (with **Model shape poll interval** and **Model shape settle time**), which needs no manifest change. AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`, env var only.
 2. **Settings → Feature Flags → Models** shows the Models page for every user. Model Layer frames in the flamegraph don't depend on the flag.
 
 Caveats:
@@ -464,7 +516,7 @@ The profiler agent automatically collects framework-specific metrics when the re
 | NVIDIA Dynamo-Triton | on | `--enable-triton-metrics=false` | `ZYMTRACE_ENABLE_TRITON_METRICS=false` |
 | AWS Neuron | on | `--enable-neuron-metrics=false` | `ZYMTRACE_ENABLE_NEURON_METRICS=false` |
 | Host metrics (CPU, mem, disk) | on | `--enable-host-metrics=false` | `ZYMTRACE_ENABLE_CPU_METRICS=false` |
-| GPU metrics (NVIDIA) | on | `--enable-gpu-metrics=false` | `ZYMTRACE_ENABLE_GPU_METRICS=false` |
+| GPU metrics (NVIDIA and AMD) | on | `--enable-gpu-metrics=false` | `ZYMTRACE_ENABLE_GPU_METRICS=false` |
 
 TensorRT-LLM has no framework metrics; zymtrace collects its GPU profiles and GPU metrics. Disable metrics only if you don't want them in the UI; the overhead is negligible. Every metric and dashboard: <https://docs.zymtrace.com/gpu/metrics-reference>.
 
@@ -506,6 +558,23 @@ The CUDA profiler library reads these env vars from the **profiled workload** (n
 | `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__SETTLE` | Wait after a model appears before reading it. Default: 2s (min 0.1, never above POLL_INTERVAL). Keep the default on CUDA-graph workloads. |
 
 Full reference: <https://docs.zymtrace.com/profiler-gpu-variables>
+
+### ROCm profiler env vars
+
+Set on the **profiled workload** before it starts (the ROCm profiler can't attach to a running process):
+
+| Variable | Purpose |
+|---|---|
+| `ROCP_TOOL_LIBRARIES` | Required. Path to `libzymtracerocmprofiler.so`. |
+| `ROCPROFILER_REGISTER_LIBRARY` | Required. Path to the bundled `librocprofiler-sdk.so.1`, so the workload loads zymtrace's ROCprofiler SDK. |
+| `ROCPROFILER_PC_SAMPLING_BETA_ENABLED` | `ON` makes PC sampling available. Accepts AMD's hardware-freeze risk — see § PC sampling. |
+| `ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING` | `false` turns PC sampling off; unset attempts it when available. |
+| `ZYMTRACE_ROCMPROFILER__ENABLE_PC_OFFSETS` | Instruction-offset frames. Default: false. |
+| `ZYMTRACE_ROCMPROFILER__RCCL` | RCCL metrics for straggler detection (RCCL from ROCm 7.1+). Set on every rank. Default: false. |
+| `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED` | Model shape extraction. Default: false. |
+| `ZYMTRACE_ROCMPROFILER__QUIET` | Silence output. Set false (with `RUST_LOG=zymtracerocmprofiler=info`) to see the profiler's startup lines. |
+
+Full reference (AMD tab): <https://docs.zymtrace.com/install/profiler/profiler-gpu-variables?gpu-vendor=amd>
 
 ---
 
@@ -604,7 +673,7 @@ Full env-var reference: <https://docs.zymtrace.com/profiler-configuration>
 - Live `values.yaml`: <https://raw.githubusercontent.com/zystem-io/zymtrace-charts/main/charts/profiler/values.yaml>
 - Install doc: <https://docs.zymtrace.com/install/profiler/install-profiler>
 - GPU quick-start: <https://docs.zymtrace.com/install/profiler/gpu-profiler-quick-start>
-- GPU workload setup (automatic + manual injection, ROCm): <https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads>
+- GPU workload setup (manual + automatic profiling, ROCm): <https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads>
 - Inference engines (vLLM, SGLang, Dynamo-Triton, TensorRT-LLM): <https://docs.zymtrace.com/install/profiler/profiling-inference-engines>
 - Off-CPU profiling: <https://docs.zymtrace.com/features/off-cpu-profiling>
 - Resource guide: <https://docs.zymtrace.com/install/profiler/profiler-resource-guide>
