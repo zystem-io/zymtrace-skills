@@ -16,20 +16,26 @@
 #
 # After install, profile your workload: see the "Profiling real workloads"
 # section of reference.md for training and inference env-var/mount setup.
-# Straggler detection (ZYMTRACE_CUDAPROFILER__NCCL) and model shapes are WORKLOAD env vars,
-# not chart values. Turn both on for every GPU workload at setup — see "GPU features" in reference.md.
+# Straggler detection (ZYMTRACE_CUDAPROFILER__NCCL / ZYMTRACE_ROCMPROFILER__RCCL) and model shapes
+# are WORKLOAD env vars, not chart values. Turn both on for every GPU workload at setup — see
+# "GPU features" in reference.md.
 
 global:
   ClusterMetadata:
     cluster_id: ""   # e.g. "prod-eks-us-west-2"
 
 profiler:
-  # Extract the GPU profiler libraries (CUDA and ROCm) to host path /var/lib/zymtrace/profiler.
-  # Workloads mount that path and load the library: CUDA_INJECTION64_PATH (NVIDIA) or
-  # ROCP_TOOL_LIBRARIES + ROCPROFILER_REGISTER_LIBRARY (AMD). On NVIDIA, the UI can inject
-  # it automatically instead (Settings → Agent Config → Inject CUDA Profiler).
+  # Mount host path /var/lib/zymtrace/profiler, where the agent extracts the GPU profiler
+  # libraries (CUDA and ROCm). Workloads mount that path and load the library:
+  # CUDA_INJECTION64_PATH (NVIDIA) or ROCP_TOOL_LIBRARIES + ROCPROFILER_REGISTER_LIBRARY (AMD).
+  # On NVIDIA, a CUDA Profiler rule can attach it without the env var instead (Settings → Agent
+  # Config → CUDA Profiler → Attach without env variable; fallback, experimental).
+  # Enable the flag for each GPU vendor in the cluster; both share one mount.
   cudaProfiler:
-    enabled: true
+    enabled: true    # NVIDIA (CUDA)
+  rocmProfiler:
+    enabled: false   # AMD (ROCm). Charts that predate rocmProfiler ignore this key:
+                     # on those, cudaProfiler.enabled: true covers AMD too.
 
   args:
     - "-collection-agent=zymtrace-gateway.zymtrace.svc.cluster.local:80"
@@ -38,9 +44,14 @@ profiler:
     # GPU metrics — on by default in the agent; listed here for visibility.
     - "--enable-gpu-metrics"
 
-    # Auto-detect the NVML library path. Recommended for first install; once you know
+    # Auto-detect the NVML library path (NVIDIA). Recommended for first install; once you know
     # the path the profiler discovered, switch to --nvml-path=<path> for production.
     - "--nvml-auto-scan"
+
+    # AMD: the agent finds AMD SMI under the standard ROCm paths (/opt/rocm/lib, /usr/lib, ...).
+    # There is no auto-scan; if ROCm is installed elsewhere, point at it:
+    # - "--amdsmi-path=/path/to/libamd_smi.so"
+    # - "--libdrm-path=/path/to/libdrm_amdgpu.so.1"
 
     # Framework metrics — automatic collection for these inference servers when present.
     # All default to true in the agent; listed here for visibility / explicit disable.
@@ -57,8 +68,12 @@ profiler:
   nodeSelector:
     nvidia.com/gpu: "true"
 
-  # Tolerate the standard NVIDIA GPU taint (chart default already includes this).
+  # GPU taints: the chart default tolerates nvidia.com/gpu, and amd.com/gpu on charts with
+  # rocmProfiler. On older charts, add the AMD toleration if your AMD nodes are tainted:
   # tolerations:
   #   - key: "nvidia.com/gpu"
+  #     operator: "Exists"
+  #     effect: "NoSchedule"
+  #   - key: "amd.com/gpu"
   #     operator: "Exists"
   #     effect: "NoSchedule"

@@ -1,7 +1,7 @@
 ---
 name: troubleshoot-zymtrace-backend
 description: |
-  Use when a deployed zymtrace backend isn't working as expected — no data appearing in the UI, profiles not arriving, ingest errors, ClickHouse storage full, license / auth failures, slow queries. Walks symptom → diagnosis → fix. Routes between backend (ingest, ClickHouse) and profiler (DaemonSet, CUDA injection) checks.
+  Use when a deployed zymtrace backend isn't working as expected — no data appearing in the UI, profiles not arriving, ingest errors, ClickHouse storage full, license / auth failures, slow queries. Walks symptom → diagnosis → fix. Routes between backend (ingest, ClickHouse) and profiler (DaemonSet, GPU profiler library loading) checks.
   Trigger phrases: "zymtrace not working", "no data in zymtrace UI", "zymtrace UI is empty", "no profiles appearing", "profiles not showing up", "ingest is failing", "clickhouse disk full", "license error in zymtrace", "license expired", "zymtrace queries are slow", "zymtrace broken after upgrade", "fix zymtrace", "diagnose zymtrace".
 ---
 
@@ -9,7 +9,7 @@ description: |
 
 Helps the user diagnose problems on a deployed zymtrace install — the most common one is "no data is showing up in the UI."
 
-This skill spans both backend (ingest, ClickHouse, MinIO) and profiler-side (agent reporting, CUDA injection) checks because "no data" usually requires walking both. Pure profiler-agent issues (CrashLoopBackOff, ImagePullBackOff, OOMKilled, NVML, license rejected on agent side) are handled by [`troubleshoot-zymtrace-profiler`](../troubleshoot-zymtrace-profiler/SKILL.md) — route there if the user's symptom is agent-specific.
+This skill spans both backend (ingest, ClickHouse, MinIO) and profiler-side (agent reporting, GPU profiler library loading) checks because "no data" usually requires walking both. Pure profiler-agent issues (CrashLoopBackOff, ImagePullBackOff, OOMKilled, NVML, license rejected on agent side) are handled by [`troubleshoot-zymtrace-profiler`](../troubleshoot-zymtrace-profiler/SKILL.md) — route there if the user's symptom is agent-specific.
 
 ## Greet the user
 
@@ -80,7 +80,7 @@ The script automates all four checks below. The manual walkthrough:
 kubectl get ds -n <profiler-NS> <PREFIX>-profiler
 
 # Pick a pod, tail the logs
-POD=$(kubectl get pods -n <profiler-NS> -l app.kubernetes.io/component=profiler -o name | head -1)
+POD=$(kubectl get pods -n <profiler-NS> -l component=profiler -o name | head -1)
 kubectl logs -n <profiler-NS> "$POD" --tail=100
 ```
 
@@ -93,7 +93,7 @@ If you see `connection refused`, `dns lookup failed`, or `no such host` → the 
 
 If you see no positive signals but no errors → the agent might be running on nodes that have **no workloads to profile**. Confirm there are processes on the node (`kubectl get pods --all-namespaces -o wide | grep $(node-name)`).
 
-### Step 2 — (GPU only) CUDA injection working?
+### Step 2 — (GPU only) GPU profiler library loaded?
 
 This is the silent failure mode for GPU profiling: the agent is happily running, but no workload has actually loaded the CUDA profiler library, so no GPU profiles flow. The agent logs the **interception event** when a workload picks up the library:
 
@@ -112,7 +112,7 @@ If this line is **absent**, no workload is being GPU-profiled. Common causes:
 - Workload runs on a node where the profiler DaemonSet didn't extract the library (check `ls /var/lib/zymtrace/profiler` on the node — should contain `libzymtracecudaprofiler.so`).
 - The workload was started **before** the profiler DaemonSet — restart the workload after the agent is up.
 
-CPU profiling does not need this check — there is no injection, the eBPF profiler attaches to processes directly.
+CPU profiling does not need this check — nothing is loaded into the workload; the eBPF profiler attaches to processes directly.
 
 ### Step 3 — Backend ingest service healthy?
 
@@ -174,7 +174,7 @@ Symptoms in ingest or profiler logs: `license expired`, `license invalid`, `forb
 kubectl logs -n <backend-NS> deployment/<PREFIX>-ingest --tail=50 | grep -iE 'license|forbidden|unauthorized'
 
 # Profiler
-POD=$(kubectl get pods -n <profiler-NS> -l app.kubernetes.io/component=profiler -o name | head -1)
+POD=$(kubectl get pods -n <profiler-NS> -l component=profiler -o name | head -1)
 kubectl logs -n <profiler-NS> "$POD" --tail=50 | grep -iE 'license|forbidden|unauthorized'
 ```
 

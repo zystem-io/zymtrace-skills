@@ -36,12 +36,12 @@ ready=${ready:-0}
 
 # ---------------------------------------------------------------------------
 section "Pods"
-kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler -o wide 2>&1 \
+kubectl get pods -n "$NS" -l component=profiler -o wide 2>&1 \
   || kubectl get pods -n "$NS" -l app=zymtrace -o wide 2>&1
 
 # ---------------------------------------------------------------------------
 section "Sample pod logs (last 30 lines)"
-first_pod=$(kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler -o name 2>/dev/null | head -1)
+first_pod=$(kubectl get pods -n "$NS" -l component=profiler -o name 2>/dev/null | head -1)
 [ -z "$first_pod" ] && first_pod=$(kubectl get pods -n "$NS" -l app=zymtrace -o name 2>/dev/null | head -1)
 if [ -n "$first_pod" ]; then
   note "from $first_pod"
@@ -58,7 +58,7 @@ accepted=0
 connecting=0
 errors=""
 
-for pod in $(kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler -o name 2>/dev/null \
+for pod in $(kubectl get pods -n "$NS" -l component=profiler -o name 2>/dev/null \
             || kubectl get pods -n "$NS" -l app=zymtrace -o name 2>/dev/null); do
   logs=$(kubectl logs -n "$NS" "$pod" --tail=500 2>/dev/null)
   if echo "$logs" | grep -q 'Enabling features from license'; then
@@ -86,24 +86,37 @@ if [ -n "$errors" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-section "GPU profiler library (if cudaProfiler.enabled)"
-cuda_enabled=$(helm get values "$RELEASE" -n "$NS" 2>/dev/null | grep -A1 'cudaProfiler' | grep -E 'enabled:.*true')
-if [ -n "$cuda_enabled" ]; then
-  note "cudaProfiler enabled — checking host extraction"
-  # Pick one GPU pod
-  gpu_pod=$(kubectl get pods -n "$NS" -l app.kubernetes.io/component=profiler -o name 2>/dev/null | head -1)
-  if [ -n "$gpu_pod" ]; then
-    # The host path is /var/lib/zymtrace/profiler. We can't read it from a regular pod.
-    # Three ways to verify, preferring the ones that don't need node-shell access:
-    note "expected host path: /var/lib/zymtrace/profiler/libzymtracecudaprofiler.so"
-    note "verify options (in order of preference):"
-    note "  1. kubectl debug node/<node> -it --image=busybox -- ls /host/var/lib/zymtrace/profiler"
-    note "     (needs node-debugger RBAC; uses /host as the chroot prefix)"
-    note "  2. Ask the user to run on a GPU node: ls -la /var/lib/zymtrace/profiler"
-    note "  3. ssh <node> 'ls -la /var/lib/zymtrace/profiler'  # if they have SSH access"
+section "GPU profiler library (if cudaProfiler or rocmProfiler enabled)"
+gpu_values=$(helm get values "$RELEASE" -n "$NS" 2>/dev/null)
+cuda_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 'cudaProfiler' | grep -E 'enabled:.*true')
+rocm_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 'rocmProfiler' | grep -E 'enabled:.*true')
+# The values only say what was asked for. A chart that predates rocmProfiler ignores that key,
+# so check what the DaemonSet actually mounts.
+gpu_mount=$(kubectl get ds -n "$NS" "${PREFIX}-profiler" \
+  -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -o 'zymtrace-cuda-profiler' | head -1)
+gpu_mount_missing=""
+if [ -n "$gpu_mount" ]; then
+  [ -n "$cuda_enabled" ] && note "cudaProfiler enabled (NVIDIA)"
+  [ -n "$rocm_enabled" ] && note "rocmProfiler enabled (AMD)"
+  note "DaemonSet mounts the GPU profiler library directory — checking host extraction"
+  # The host path is /var/lib/zymtrace/profiler. We can't read it from a regular pod.
+  # Three ways to verify, preferring the ones that don't need node-shell access:
+  note "expected host path: /var/lib/zymtrace/profiler/"
+  note "  NVIDIA: libzymtracecudaprofiler.so   AMD: libzymtracerocmprofiler.so + librocprofiler-sdk.so.1"
+  note "verify options (in order of preference):"
+  note "  1. kubectl debug node/<node> -it --image=busybox -- ls /host/var/lib/zymtrace/profiler"
+  note "     (needs node-debugger RBAC; uses /host as the chroot prefix)"
+  note "  2. Ask the user to run on a GPU node: ls -la /var/lib/zymtrace/profiler"
+  note "  3. ssh <node> 'ls -la /var/lib/zymtrace/profiler'  # if they have SSH access"
+elif [ -n "$cuda_enabled" ] || [ -n "$rocm_enabled" ]; then
+  gpu_mount_missing=1
+  note "✗ GPU profiling is enabled in the values, but the DaemonSet has no GPU profiler library mount"
+  if [ -z "$cuda_enabled" ]; then
+    note "  this chart version ignores rocmProfiler.enabled — set cudaProfiler.enabled: true"
+    note "  (it covers AMD on older charts) or upgrade the chart, then re-apply"
   fi
 else
-  note "cudaProfiler is disabled — skipping GPU library check"
+  note "cudaProfiler and rocmProfiler are disabled — skipping GPU library check"
 fi
 
 # ---------------------------------------------------------------------------
@@ -118,10 +131,11 @@ fi
 
 echo
 if [ "$helm_status" = "deployed" ] && [ "$ready" = "$desired" ] && [ "$ready" -gt 0 ] \
-   && [ "$accepted" = "1" ] && [ -z "$errors" ]; then
+   && [ "$accepted" = "1" ] && [ -z "$errors" ] && [ -z "$gpu_mount_missing" ]; then
   printf '\033[1;32m✓ Profiler is healthy.\033[0m\n'
   printf '  Profiles for every process on every covered node should appear in the UI within ~30s.\n'
-  printf '  For GPU profiling, the agent only ships data when workloads set CUDA_INJECTION64_PATH.\n'
+  printf '  For GPU profiling, the agent only ships data once workloads load the profiler library:\n'
+  printf '  CUDA_INJECTION64_PATH (NVIDIA) or ROCP_TOOL_LIBRARIES + ROCPROFILER_REGISTER_LIBRARY (AMD).\n'
 else
   printf '\033[1;31m✗ Issues detected — see sections above.\033[0m\n'
   printf '  Common fixes:\n'

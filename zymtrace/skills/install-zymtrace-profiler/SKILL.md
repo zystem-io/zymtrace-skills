@@ -1,13 +1,13 @@
 ---
 name: install-zymtrace-profiler
 description: |
-  Install the zymtrace profiler agent (Kubernetes Helm DaemonSet, Docker, or binary with systemd) and wire workloads to it: CPU and off-CPU profiling, NVIDIA GPU profiling (CUDA 12.x+, automatic injection or CUDA_INJECTION64_PATH), AMD GPU profiling (ROCm 7.x+), inference engines (vLLM, SGLang, Dynamo-Triton, TensorRT-LLM), GPU straggler detection and model shapes (on by default at setup), and air-gapped registries. Connects the agent to an existing backend.
+  Install the zymtrace profiler agent (Kubernetes Helm DaemonSet, Docker, or binary with systemd) and wire workloads to it: CPU and off-CPU profiling, NVIDIA GPU profiling (CUDA 12.x+, CUDA_INJECTION64_PATH or automatic profiling from the UI), AMD GPU profiling (ROCm 7.x+), inference engines (vLLM, SGLang, Dynamo-Triton, TensorRT-LLM), GPU straggler detection and model shapes (on by default at setup), and air-gapped registries. Connects the agent to an existing backend.
   Trigger phrases: "install the zymtrace profiler/agent", "deploy the profiler DaemonSet", "set up GPU/CUDA/ROCm profiling", "profile my GPU workloads", "profile vLLM/SGLang/Triton/TensorRT-LLM", "enable off-CPU profiling", "enable straggler detection", "enable model shapes", "install profiler on EKS/GKE/Slurm/bare-metal", "start collecting profiles".
 ---
 
 # Install zymtrace Profiler
 
-Helps the user install the zymtrace **profiler agent** — the low-overhead eBPF + CUDA profiler that runs on every node and ships profiles to the backend gateway.
+Helps the user install the zymtrace **profiler agent** — the low-overhead eBPF profiler, with CUDA and ROCm GPU profiling, that runs on every node and ships profiles to the backend gateway.
 
 > The backend must be installed first (`install-zymtrace-backend` skill). Profiler agents have nowhere to send profiles otherwise.
 
@@ -27,7 +27,7 @@ Open with a short welcome before any commands or questions:
 >
 > **Here's the plan:**
 > 1. Verify your tools and locate the backend gateway.
-> 2. Decide CPU-only vs CUDA (GPU) profiling.
+> 2. Decide CPU-only vs GPU profiling (NVIDIA CUDA, AMD ROCm, or both).
 > 3. Install the DaemonSet (or Docker / binary).
 > 4. Verify the agent is reporting.
 >
@@ -68,6 +68,7 @@ If `helm`/`kubectl` are missing → point to install docs; do **not** install th
 | AMD GPU nodes present? | `kubectl get nodes -o custom-columns='NAME:.metadata.name,AMD_GPU:.status.capacity.amd\.com/gpu' \| grep -v '<none>'` |
 | NVIDIA device plugin / GPU operator? | `kubectl get pods -A \| grep -E 'nvidia-device-plugin\|gpu-operator'` |
 | **CUDA runtime ≥ 12.x?** (required for GPU profiling) | `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.labels.nvidia\.com/cuda\.runtime-version\.major}{"\n"}{end}' \| sort -u` — must be `12` or higher. If labels are missing, `kubectl exec` into an existing GPU pod and run `nvidia-smi`, or ask the user to run `nvidia-smi` on a GPU node themselves and report back (the skill usually can't SSH into the node). |
+| **ROCm ≥ 7.x?** (required for AMD GPU profiling) | `kubectl exec` into an existing AMD GPU workload pod and run `cat /opt/rocm/.info/version` — must be `7` or higher (`7.1`+ for RCCL straggler detection). No pod to exec into → ask the user which ROCm version the workload image ships. |
 | Existing profiler release? | `helm list -A \| grep -i 'profiler.*zymtrace'` |
 | Customer-provided values file? | Ask — same rule as backend skills. Filename respected. |
 
@@ -84,9 +85,9 @@ Things you **must** ask:
 
 **Recommendations** (note, proceed):
 - **NVIDIA driver / device plugin missing** on GPU nodes — CPU profiling still works, GPU profiling won't until the driver is installed.
-- **PC sampling** disabled (default) — useful for production; explicitly enabled only when the user asks (requires CAP_SYS_ADMIN, see [reference.md § PC sampling](reference.md#pc-sampling)).
+- **PC sampling** disabled (default) — useful for production; explicitly enabled only when the user asks. NVIDIA needs a privileged workload (CAP_SYS_ADMIN); AMD needs ROCprofiler's beta gate, which AMD warns can freeze the hardware. See [reference.md § PC sampling](reference.md#pc-sampling).
 - **Off-CPU profiling** disabled (default) — offer it when the user cares about latency or waiting (locks, I/O). Host-wide; enable with `--enable-off-cpu` or a rule in the UI. See [reference.md § Off-CPU profiling](reference.md#off-cpu-profiling).
-- **GPU straggler detection and model shapes** (Beta, off by default in the profiler) — **recommend turning both on for every GPU workload during initial setup.** They're workload env vars, not chart values: `ZYMTRACE_CUDAPROFILER__NCCL=true` (on every rank; needs **NCCL 2.27+**, NVIDIA only) and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` (AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`). Auto-injected processes get straggler detection from the rule's **NCCL collection** override; model shapes still need the env var. Also turn on **Settings → Feature Flags → Models** so the Models page shows. See [reference.md § GPU features](reference.md#gpu-features-straggler-detection-model-shapes-timeline).
+- **GPU straggler detection and model shapes** (Beta, off by default in the profiler) — **recommend turning both on for every GPU workload during initial setup.** They're set per workload, not in the chart. Straggler detection, on every rank: `ZYMTRACE_CUDAPROFILER__NCCL=true` (NVIDIA, **NCCL 2.27+**) or `ZYMTRACE_ROCMPROFILER__RCCL=true` (AMD, **RCCL from ROCm 7.1+**). Model shapes: `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` (AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`). **On NVIDIA, a CUDA Profiler rule can set both instead** (**GPU profiler config → Profiling → NCCL collection** and **Model shape**), with no manifest change; it applies to every matching process running the CUDA profiler, however it was loaded. AMD settings are env vars only. Also turn on **Settings → Feature Flags → Models** so the Models page shows. See [reference.md § GPU features](reference.md#gpu-features-straggler-detection-model-shapes-timeline).
 - **High-resolution profiling (GPU timeline)** is **not** an install-time setting — it's switched on on demand, briefly, via a short-lived Agent Config rule (UI or API). Route to [`analyze-gpu-timeline`](../analyze-gpu-timeline/SKILL.md).
 
 ## Decision tree
@@ -105,11 +106,11 @@ Things you **must** ask:
 | Profiling | Template | What it gives you |
 |-----------|----------|-------------------|
 | **CPU only** | [`values/helm-cpu.yaml`](values/helm-cpu.yaml) | eBPF unwinder for native, Python, Go, Java, Node. No CUDA libraries. |
-| **GPU (NVIDIA or AMD)** | [`values/helm-gpu.yaml`](values/helm-gpu.yaml) | Above + GPU kernel profiling (CUDA or ROCm) + GPU metrics + vLLM/SGLang/Dynamo-Triton metrics. Same template works for MIG slices and dense multi-GPU nodes; for AMD nodes, change its `nodeSelector`. |
+| **GPU (NVIDIA or AMD)** | [`values/helm-gpu.yaml`](values/helm-gpu.yaml) | Above + GPU kernel profiling (CUDA or ROCm) + GPU metrics + vLLM/SGLang/Dynamo-Triton metrics. Same template works for MIG slices and dense multi-GPU nodes; for AMD nodes, turn on `rocmProfiler.enabled` and change its `nodeSelector`. |
 
 > **NVIDIA GPU profiling requires CUDA 12.x or higher; AMD requires ROCm 7.x or higher on x86_64.** If the customer's NVIDIA nodes are on CUDA 11.x, GPU profiling is a blocker — recommend CPU-only profiling until they upgrade the CUDA toolkit / driver. Architecture: AMD64/x86_64 and ARM64 are both supported.
 
-If GPU nodes exist on the cluster **and** the CUDA / ROCm version is supported, default-recommend GPU profiling. The agent works on CPU nodes too — `cudaProfiler.enabled: true` (which extracts both the CUDA and ROCm libraries) is a no-op when there's no GPU driver.
+If GPU nodes exist on the cluster **and** the CUDA / ROCm version is supported, default-recommend GPU profiling. Turn on the chart flag per vendor: `cudaProfiler.enabled: true` for NVIDIA, `rocmProfiler.enabled: true` for AMD, **both** on clusters with NVIDIA and AMD GPU nodes. Either flag mounts the same host directory, where the agent extracts both the CUDA and ROCm libraries, so the DaemonSet mounts it once. **Charts that predate `rocmProfiler` ignore the key** — on those, use `cudaProfiler.enabled: true` for AMD too (check with `helm show values zymtrace/profiler --version <V> | grep rocmProfiler`). The agent works on CPU nodes too; the flags are a no-op without a GPU driver.
 
 ### 3. Backend gateway endpoint
 
@@ -158,7 +159,7 @@ Copy the matching template from `values/` to `zymtrace-profiler-values.yaml` in 
 Pick the template that fits and edit:
 - `profiler.args[0]` `-collection-agent=...` to the backend gateway endpoint.
 - Remove `-disable-tls` if pointing at an HTTPS endpoint.
-- For GPU: confirm `nodeSelector: nvidia.com/gpu: "true"` matches your cluster's GPU label.
+- For GPU: set `cudaProfiler.enabled` (NVIDIA), `rocmProfiler.enabled` (AMD), or both, and confirm `nodeSelector` matches your cluster's GPU label (`nvidia.com/gpu: "true"` for NVIDIA; for AMD, a label your AMD nodes carry, or remove it on mixed clusters).
 
 ### Step 3: Confirm with the user before running
 
@@ -190,7 +191,7 @@ ERROR: pod CrashLoopBackOff with `permission denied` on `/sys/kernel/debug` → 
 bash ${CLAUDE_PLUGIN_ROOT}/skills/install-zymtrace-profiler/scripts/verify-profiler.sh <NS> <REL>
 ```
 
-Checks DaemonSet readiness, whether the backend accepted the agent (`Enabling features from license` in its logs), GPU library extraction (if `cudaProfiler.enabled`), and connection errors (`connection refused`, `dns lookup failed`, `hmac doesn't match`, `not allowed to start`).
+Checks DaemonSet readiness, whether the backend accepted the agent (`Enabling features from license` in its logs), GPU library extraction (if `cudaProfiler.enabled` or `rocmProfiler.enabled`), and connection errors (`connection refused`, `dns lookup failed`, `hmac doesn't match`, `not allowed to start`).
 
 ### Step 6: Persist the canonical values file
 
@@ -205,15 +206,15 @@ Recommend the customer commit the file: `git add <values-file> && git commit -m 
 
 If GPU profiling was enabled, the agent is running but **no workload is being profiled yet** — the GPU profiler library has to be loaded into each workload process. Pick one:
 
-- **NVIDIA, automatic (recommended):** in the zymtrace UI, **Settings → Agent Config → CUDA Profiler → Add Rule**, target the workload with a process query, turn on **Inject CUDA Profiler**, and under **GPU Profiler Config** add the **NCCL collection** override (Enabled). No manifest changes, no restarts. Doesn't capture NVTX. For model shapes, also set `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` on the workload (not in the rule yet).
-- **NVIDIA, manual:** set `CUDA_INJECTION64_PATH` on the workload, together with `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true`.
-- **AMD:** set `ROCP_TOOL_LIBRARIES` and `ROCPROFILER_REGISTER_LIBRARY` on the workload and restart it. AMD has no automatic injection.
+- **NVIDIA, env var (recommended):** set `CUDA_INJECTION64_PATH` on the workload. Turn on straggler detection and model shapes with `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` next to it, or from a CUDA Profiler rule in the UI (**Settings → Agent Config → CUDA Profiler → Add rule**, then **GPU profiler config → Profiling → NCCL collection** and **Model shape**), which needs no manifest change.
+- **NVIDIA, without the env var (fallback, Experimental):** for processes you can't relaunch with `CUDA_INJECTION64_PATH`, add a CUDA Profiler rule that targets the workload and turn on **Attach (fallback) → Attach without env variable**; set **NCCL collection** and **Model shape** in the same rule. No manifest changes, no restarts. Doesn't capture NVTX, and the env var is the more stable path.
+- **AMD:** set `ROCP_TOOL_LIBRARIES` and `ROCPROFILER_REGISTER_LIBRARY` on the workload, together with `ZYMTRACE_ROCMPROFILER__RCCL=true` and `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`, and restart it. AMD has no rule-based attach or settings yet; the ROCm profiler can't attach to a running process.
 
 Point the user at [`reference.md § Profiling real workloads`](reference.md#profiling-real-workloads-training-and-inference) — it covers:
 
 - **Training jobs** (PyTorch / DDP / FSDP / DeepSpeed / Megatron) — set-and-forget env var, with bare-metal/Slurm and Kubernetes examples.
 - **Inference engines** (vLLM, SGLang, NVIDIA Dynamo-Triton, TensorRT-LLM) — a table linking each engine's docs page and full manifest, the pod-spec pattern, engine-specific notes, and how to verify the library loaded.
-- **Straggler detection and model shapes on by default** — every example there sets `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` next to `CUDA_INJECTION64_PATH`; keep them when adapting a manifest. Then turn on **Settings → Feature Flags → Models**. UI override, AMD variant and caveats: [`reference.md § GPU features`](reference.md#gpu-features-straggler-detection-model-shapes-timeline).
+- **Straggler detection and model shapes on by default** — every example there sets `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` next to `CUDA_INJECTION64_PATH` (AMD: `ZYMTRACE_ROCMPROFILER__RCCL=true` and `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`); keep them when adapting a manifest. Then turn on **Settings → Feature Flags → Models**. Setting them from a rule instead, the AMD variant and caveats: [`reference.md § GPU features`](reference.md#gpu-features-straggler-detection-model-shapes-timeline).
 
 Authoritative docs: <https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads> and <https://docs.zymtrace.com/install/profiler/profiling-inference-engines>.
 
@@ -236,10 +237,10 @@ Exit when ALL of the following are true (substitute `<NS>` / `<REL>` / `<PREFIX>
 - [ ] At least one pod has logged `Enabling features from license: …` (the backend accepted the agent). `Connecting to ingest at …` alone means it hasn't connected yet.
 - [ ] No `connection refused`, `dns lookup failed`, or `forbidden` in the last 50 log lines of any pod.
 - [ ] For GPU installs: `ls -la /var/lib/zymtrace/profiler` on a GPU node shows `libzymtracecudaprofiler.so` (NVIDIA) or `libzymtracerocmprofiler.so` (AMD) — the agent extracted it for workload mounts.
-- [ ] For GPU installs: straggler detection and model shapes recommended on the workloads (`ZYMTRACE_CUDAPROFILER__NCCL=true`, `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true`, or the rule's **NCCL collection** override) and **Settings → Feature Flags → Models** turned on — or the user declined.
+- [ ] For GPU installs: straggler detection and model shapes recommended on the workloads (NVIDIA: `ZYMTRACE_CUDAPROFILER__NCCL=true` and `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true`, or a CUDA Profiler rule's **NCCL collection** and **Model shape**; AMD: `ZYMTRACE_ROCMPROFILER__RCCL=true` and `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`) and **Settings → Feature Flags → Models** turned on — or the user declined.
 
 If any box fails, route by symptom:
-- **Agent-side issues** (CrashLoopBackOff, ImagePullBackOff, OOMKilled, no GPU profiles, NVML, license rejected) → hand off to [`troubleshoot-zymtrace-profiler`](../troubleshoot-zymtrace-profiler/SKILL.md).
+- **Agent-side issues** (CrashLoopBackOff, ImagePullBackOff, OOMKilled, no GPU profiles, NVML or AMD SMI not found, license rejected) → hand off to [`troubleshoot-zymtrace-profiler`](../troubleshoot-zymtrace-profiler/SKILL.md).
 - **Cross-cutting "no data anywhere"** → hand off to [`troubleshoot-zymtrace-backend`](../troubleshoot-zymtrace-backend/SKILL.md), which walks the full backend ↔ profiler path.
 
 Both have first-pass diagnostic scripts to run before going manual.
@@ -250,9 +251,10 @@ Both have first-pass diagnostic scripts to run before going manual.
 - **Wrong `-collection-agent`** (typo in `<backend-NS>`, or pointed at a non-existent service) → agent retries forever, no profiles appear. Test with `kubectl run -it --rm dns-test --image=busybox -- nslookup <PREFIX>-gateway.<backend-NS>.svc.cluster.local`.
 - **`-disable-tls` left on when targeting HTTPS ingress** → handshake fails. Remove the flag.
 - **`-disable-tls` removed when targeting in-cluster ClusterIP** → connection refused (service is HTTP). Add it back.
-- **GPU template applied on CPU-only nodes** → harmless (CUDA profiler no-ops without NVIDIA driver), but wastes pod resources via the nodeSelector mismatch. Either remove `nodeSelector` or scope to GPU nodes.
+- **GPU template applied on CPU-only nodes** → harmless (the GPU profilers no-op without a GPU driver), but wastes pod resources via the nodeSelector mismatch. Either remove `nodeSelector` or scope to GPU nodes.
 - **NodeSelector targets a label the cluster doesn't actually set** → DaemonSet schedules 0 pods. `kubectl get nodes --show-labels` to confirm.
-- **`--nvml-auto-scan` left on permanently** → fine for first install (detects NVML path), but for production, switch to `--nvml-path=<path>` once the path is known (saves startup scan).
+- **`--nvml-auto-scan` left on permanently** → fine for first install (detects NVML path), but for production, switch to `--nvml-path=<path>` once the path is known (saves startup scan). **AMD has no auto-scan:** the agent tries the standard ROCm paths (`/opt/rocm/lib`, `/opt/rocm/lib64`, `/usr/lib`, `/usr/lib64`, on the host too); if ROCm lives elsewhere, set `--amdsmi-path=<path>/libamd_smi.so` (and `--libdrm-path=<path>/libdrm_amdgpu.so.1` if GPU names and memory metrics are missing).
+- **`rocmProfiler.enabled` on a chart that predates it** → Helm silently ignores the key, the DaemonSet gets no library mount, and AMD workloads find no library. Use `cudaProfiler.enabled: true` on older charts.
 - **Disabling CUDA graphs (`--enforce-eager`) or adding `privileged: true` "to make profiling work"** on an inference engine → neither is needed. CUDA and HIP graphs are supported; `privileged` is only for PC sampling. The one use of `--enforce-eager`: full-depth Model Layer attribution, in a short diagnostic run only (it changes performance — never quote its timings as production numbers).
 - **Checking the GPU flamegraph before the engine serves any requests** → kernels are profiled only while the GPU is working. Send traffic first.
 
@@ -264,6 +266,6 @@ Both have first-pass diagnostic scripts to run before going manual.
 - **Never** include `-project=` / `ZYMTRACE_PROJECT` in profiler args, env vars, or values templates. Always use the default project — the agent creates it automatically.
 - **Never** create overlay / temporary values files alongside the canonical one — edit in place.
 - **Never** run the install without explicit user confirmation showing the resolved target gateway endpoint.
-- **Never** turn on PC sampling silently. It's a powerful feature (NVIDIA only) — gives you SASS-level disassembly + stall reasons — but NVIDIA requires the *workload* to run with elevated privileges to enable it: either `privileged: true` on the k8s pod, or `sudo` when running a bare binary. That's a workload-side change that needs explicit user confirmation. Recommend it for dev/staging deep-dives or on-demand production debugging. See [reference.md § PC sampling](reference.md#pc-sampling).
-- **Never** create an Agent Config rule (automatic injection, off-CPU, NCCL collection override, high-resolution profiling) without the user's confirmation — it changes what every matching agent does, without a redeploy. High-resolution rules must always expire (**Turn off automatically after**, ≤10 min).
+- **Never** turn on PC sampling silently. It's a powerful feature — instruction-level disassembly + stall reasons — with vendor-specific risk that needs explicit user confirmation. **NVIDIA** requires the *workload* to run with elevated privileges (`privileged: true` on the k8s pod, or `sudo` for a bare binary). **AMD** requires `ROCPROFILER_PC_SAMPLING_BETA_ENABLED=ON`, which accepts AMD's warning that the beta feature can **freeze the hardware** and need a cold restart (power cycle) — only where the user can tolerate that. Recommend it for dev/staging deep-dives or on-demand debugging. See [reference.md § PC sampling](reference.md#pc-sampling).
+- **Never** create an Agent Config rule (attach without env variable, off-CPU, GPU profiler config such as NCCL collection or Model shape, high-resolution profiling) without the user's confirmation — it changes what every matching agent does, without a redeploy. High-resolution rules must always expire (**Turn off automatically after**, ≤10 min).
 - **Never** skip Step 5 verification — DaemonSet "Ready" doesn't mean the agent is reaching the backend.

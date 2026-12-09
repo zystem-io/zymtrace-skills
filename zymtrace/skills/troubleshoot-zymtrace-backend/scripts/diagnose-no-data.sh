@@ -41,12 +41,12 @@ note "DaemonSet ${PREFIX}-profiler: ${ds_ready:-0}/${ds_desired:-0} Ready"
 
 if [ "${ds_ready:-0}" = "0" ]; then
   err "no profiler pods ready — check nodeSelector / tolerations / image pull"
-  kubectl get pods -n "$NS_PR" -l app.kubernetes.io/component=profiler 2>&1 | head -10
+  kubectl get pods -n "$NS_PR" -l component=profiler 2>&1 | head -10
   exit 1
 fi
 
 # Pick a pod, scan recent logs for positive + negative signals
-POD=$(kubectl get pods -n "$NS_PR" -l app.kubernetes.io/component=profiler -o name 2>/dev/null | head -1)
+POD=$(kubectl get pods -n "$NS_PR" -l component=profiler -o name 2>/dev/null | head -1)
 [ -z "$POD" ] && POD=$(kubectl get pods -n "$NS_PR" -l app=zymtrace -o name 2>/dev/null | head -1)
 
 if [ -z "$POD" ]; then
@@ -77,32 +77,42 @@ if echo "$LOGS" | grep -qiE 'forbidden|unauthorized|invalid.*license|license.*ex
 fi
 
 # ---------------------------------------------------------------------------
-section "Step 2 — (GPU only) CUDA injection working?"
+section "Step 2 — (GPU only) GPU profiler library loaded?"
 
-# Detect whether GPU profiling is enabled
-gpu_enabled=$(helm get values "$REL_PR" -n "$NS_PR" 2>/dev/null | grep -A1 'cudaProfiler' | grep -E 'enabled:\s*true')
+# Detect whether GPU profiling is enabled (cudaProfiler for NVIDIA, rocmProfiler for AMD).
+# The values only say what was asked for; a chart that predates rocmProfiler ignores that key,
+# so also check what the DaemonSet actually mounts.
+gpu_values=$(helm get values "$REL_PR" -n "$NS_PR" 2>/dev/null)
+gpu_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 -E 'cudaProfiler|rocmProfiler' | grep -E 'enabled:\s*true')
+gpu_mount=$(kubectl get ds -n "$NS_PR" "${PREFIX}-profiler" \
+  -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -o 'zymtrace-cuda-profiler' | head -1)
 
-if [ -z "$gpu_enabled" ]; then
-  note "GPU profiling is disabled (cudaProfiler.enabled=false) — skipping Step 2"
+if [ -z "$gpu_enabled" ] && [ -z "$gpu_mount" ]; then
+  note "GPU profiling is disabled (cudaProfiler and rocmProfiler not enabled) — skipping Step 2"
+elif [ -z "$gpu_mount" ]; then
+  err "GPU profiling is enabled in the values, but the DaemonSet has no GPU profiler library mount"
+  warn "if only rocmProfiler.enabled is set, this chart version ignores it:"
+  warn "set cudaProfiler.enabled: true (it covers AMD on older charts) or upgrade the chart"
 else
   # Search all profiler pods for the "Intercepted zymtrace implant" message
   found=""
-  for p in $(kubectl get pods -n "$NS_PR" -l app.kubernetes.io/component=profiler -o name 2>/dev/null); do
+  for p in $(kubectl get pods -n "$NS_PR" -l component=profiler -o name 2>/dev/null); do
     hit=$(kubectl logs -n "$NS_PR" "$p" --tail=2000 2>/dev/null | grep -E 'Intercepted.*zymtrace.*implant' | head -1)
     [ -n "$hit" ] && { found="$hit"; break; }
   done
 
   if [ -n "$found" ]; then
-    ok "CUDA injection detected:"
+    ok "GPU profiler library load detected:"
     printf '      %s\n' "$found"
   else
     err "no 'Intercepted zymtrace implant' line in any profiler pod's recent logs"
-    warn "this means no workload has actually loaded the CUDA profiler library."
+    warn "this means no workload has actually loaded the CUDA or ROCm profiler library."
     warn "common fixes (check each workload pod spec):"
-    warn "  1. Env var: CUDA_INJECTION64_PATH=/var/lib/zymtrace/profiler/libzymtracecudaprofiler.so"
-    warn "  2. Volume mount: hostPath /var/lib/zymtrace/profiler → /var/lib/zymtrace/profiler"
-    warn "  3. Restart the workload after the profiler DaemonSet is up (order matters)"
-    warn "  4. On the GPU node: 'ls /var/lib/zymtrace/profiler' must show libzymtracecudaprofiler.so"
+    warn "  1. Env vars: NVIDIA CUDA_INJECTION64_PATH=<mount>/libzymtracecudaprofiler.so;"
+    warn "     AMD ROCP_TOOL_LIBRARIES=<mount>/libzymtracerocmprofiler.so + ROCPROFILER_REGISTER_LIBRARY=<mount>/librocprofiler-sdk.so.1"
+    warn "  2. Volume mount: hostPath /var/lib/zymtrace/profiler → the <mount> path the env vars point into"
+    warn "  3. Restart the workload after the profiler DaemonSet is up (order matters; AMD must always restart)"
+    warn "  4. On the GPU node: 'ls /var/lib/zymtrace/profiler' must show libzymtracecudaprofiler.so (NVIDIA) or libzymtracerocmprofiler.so (AMD)"
   fi
 fi
 
