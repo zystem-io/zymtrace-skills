@@ -85,7 +85,11 @@ On-CPU profiles only show time spent running. When a service is slow but its CPU
 - **Frame widths are blocked time**, not CPU time. Never add or compare on-CPU and off-CPU costs — they're different event kinds with different units.
 - **Read the leaf frames for what the threads wait on:** `futex` → a lock or condition variable; `epoll_wait` / `poll` → network or file I/O; `nanosleep` → an explicit sleep. Follow the stack up to the user's code that waits.
 - **`Scheduler latency` frames** at the bottom of a stack are the time between a thread being woken and actually running — waiting for a CPU. A large share means CPU contention on the host (too many runnable threads, CPU limits), not slow I/O or locks.
-- **No off-CPU data?** Off-CPU profiling is **off by default** and is a **host-wide** setting — an empty result means it isn't enabled, not that nothing waits. Ask the user before enabling it: a rule under **Settings → Agent Config → Off-CPU** in the UI (no redeploy; target hosts with a CEL expression) or the `--enable-off-cpu` profiler flag. Then wait for data before analyzing. Docs: <https://docs.zymtrace.com/features/off-cpu-profiling>
+- **No off-CPU data?** Off-CPU profiling is **off by default** and is a **host-wide** setting — an empty result means it isn't enabled, not that nothing waits. Ask the user before enabling it: a rule under **Settings → Agent Config → CPU** in the UI (no redeploy; target hosts with a CEL expression) or the `--enable-off-cpu` profiler flag. Then wait for data before analyzing. Docs: <https://docs.zymtrace.com/features/off-cpu-profiling>
+
+## CPU time shown as "Filtered out"?
+
+Since 26.12.1 a **process filter** can limit which processes the profiler collects from. Their CPU time still counts toward the host totals as an anonymous **Filtered out** series, with no stack, process, container or Kubernetes attributes. It never appears in flamegraphs, Top Functions or the MCP rankings, and a query on a process or container field excludes it. A large filtered-out share means the ranking covers only part of the host: say so in the report. If the user expected that workload to be profiled, point them to **Settings → Agent Config → Process Filter** and the `-default-policy` profiler flag; see [`troubleshoot-zymtrace-profiler`](../troubleshoot-zymtrace-profiler/SKILL.md#process-filtered-out). Docs: <https://docs.zymtrace.com/install/profiler/process-filter>
 
 ## Kubernetes requests far from usage? Point to K8s Resource IQ
 

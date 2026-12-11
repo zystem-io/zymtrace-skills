@@ -57,6 +57,7 @@ Ask which symptom matches. Don't guess — the diagnostics differ.
 | **Ingest pods CrashLoopBackOff** | [§ Ingest crash loop](#ingest-crash-loop) |
 | **Query is slow** | [§ Slow queries](#slow-queries) |
 | **Disk filling rapidly** | [§ Storage growth](#storage-growth) |
+| **Some workloads missing**, or CPU time shows as **Filtered out** | → [`troubleshoot-zymtrace-profiler` § Process filtered out](../troubleshoot-zymtrace-profiler/SKILL.md#process-filtered-out) |
 
 If the user's symptom isn't listed → ask them to describe what they see (UI behavior, recent logs), and pick the closest section above.
 
@@ -92,6 +93,8 @@ Look for:
 If you see `connection refused`, `dns lookup failed`, or `no such host` → the `--collection-agent` target is wrong. Fix the values file (`profiler.args[0]`) and re-apply with `helm upgrade --install ... --reset-then-reuse-values --atomic`.
 
 If you see no positive signals but no errors → the agent might be running on nodes that have **no workloads to profile**. Confirm there are processes on the node (`kubectl get pods --all-namespaces -o wide | grep $(node-name)`).
+
+If only some processes, containers or namespaces are missing, or the CPU graphs show **Filtered out** time → the process filter (26.12.1+) is excluding them, not the pipeline. See [`troubleshoot-zymtrace-profiler` § Process filtered out](../troubleshoot-zymtrace-profiler/SKILL.md#process-filtered-out).
 
 ### Step 2 — (GPU only) GPU profiler library loaded?
 

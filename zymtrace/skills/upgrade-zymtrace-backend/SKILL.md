@@ -95,6 +95,8 @@ Every upgrade re-runs the `zymtrace-migrate` Job. Migrations are normally additi
 
 If the user is jumping multiple **major** versions (e.g. 24.x → 26.x), advise stepping through intermediate versions to limit migration surface area.
 
+**Upgrading to 26.12.0 or newer:** the `worker` service is part of every deployment from that release and needs its own Postgres database, `<prefix>_worker` (for example `zymtrace_worker`). With `autoCreateDBs: true` (the default) it's created automatically. With manually created databases (`autoCreateDBs: false`), have the user create it and grant the zymtrace user access **before** the upgrade.
+
 ---
 
 ## Standard flow

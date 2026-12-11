@@ -43,9 +43,9 @@ postgres:
     user: "zymtrace"
     passwordSecretName: "postgres-creds"
     passwordSecretKey: "password"
-    database: "zymtrace"  # prefix → creates zymtrace_identity, zymtrace_symdb
+    database: "zymtrace"  # prefix → zymtrace_identity, zymtrace_symdb, zymtrace_worker (26.12.0+)
     secure: true          # TLS required by most managed Postgres
-    autoCreateDBs: false
+    autoCreateDBs: false  # false → create all three databases yourself before installing
 
   # ---- (b) AWS Aurora with IAM auth (uncomment + delete block above)
   # mode: "aws_aurora"

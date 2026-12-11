@@ -86,18 +86,19 @@ if [ -n "$errors" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-section "GPU profiler library (if cudaProfiler or rocmProfiler enabled)"
+section "GPU profiler library (if gpuProfiler enabled)"
 gpu_values=$(helm get values "$RELEASE" -n "$NS" 2>/dev/null)
+# gpuProfiler covers NVIDIA and AMD (chart 26.12.1+); cudaProfiler is its deprecated predecessor.
+gpu_enabled=$(printf '%s\n' "$gpu_values" | grep -A2 'gpuProfiler' | grep -E 'enabled:.*true')
 cuda_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 'cudaProfiler' | grep -E 'enabled:.*true')
-rocm_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 'rocmProfiler' | grep -E 'enabled:.*true')
-# The values only say what was asked for. A chart that predates rocmProfiler ignores that key,
+# The values only say what was asked for. A chart older than 26.12.1 ignores gpuProfiler,
 # so check what the DaemonSet actually mounts.
 gpu_mount=$(kubectl get ds -n "$NS" "${PREFIX}-profiler" \
   -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -o 'zymtrace-cuda-profiler' | head -1)
 gpu_mount_missing=""
 if [ -n "$gpu_mount" ]; then
-  [ -n "$cuda_enabled" ] && note "cudaProfiler enabled (NVIDIA)"
-  [ -n "$rocm_enabled" ] && note "rocmProfiler enabled (AMD)"
+  [ -n "$gpu_enabled" ] && note "gpuProfiler enabled (NVIDIA and AMD)"
+  [ -n "$cuda_enabled" ] && note "cudaProfiler enabled (deprecated — use gpuProfiler on chart 26.12.1+)"
   note "DaemonSet mounts the GPU profiler library directory — checking host extraction"
   # The host path is /var/lib/zymtrace/profiler. We can't read it from a regular pod.
   # Three ways to verify, preferring the ones that don't need node-shell access:
@@ -108,15 +109,15 @@ if [ -n "$gpu_mount" ]; then
   note "     (needs node-debugger RBAC; uses /host as the chroot prefix)"
   note "  2. Ask the user to run on a GPU node: ls -la /var/lib/zymtrace/profiler"
   note "  3. ssh <node> 'ls -la /var/lib/zymtrace/profiler'  # if they have SSH access"
-elif [ -n "$cuda_enabled" ] || [ -n "$rocm_enabled" ]; then
+elif [ -n "$gpu_enabled" ] || [ -n "$cuda_enabled" ]; then
   gpu_mount_missing=1
   note "✗ GPU profiling is enabled in the values, but the DaemonSet has no GPU profiler library mount"
   if [ -z "$cuda_enabled" ]; then
-    note "  this chart version ignores rocmProfiler.enabled — set cudaProfiler.enabled: true"
-    note "  (it covers AMD on older charts) or upgrade the chart, then re-apply"
+    note "  this chart version ignores gpuProfiler.enabled (added in chart 26.12.1) — upgrade the chart,"
+    note "  or set cudaProfiler.enabled: true (it covers NVIDIA and AMD on older charts), then re-apply"
   fi
 else
-  note "cudaProfiler and rocmProfiler are disabled — skipping GPU library check"
+  note "gpuProfiler is disabled — skipping GPU library check"
 fi
 
 # ---------------------------------------------------------------------------

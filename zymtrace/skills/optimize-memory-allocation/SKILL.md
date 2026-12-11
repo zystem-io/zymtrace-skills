@@ -27,8 +27,8 @@ JVM allocation profiling is **off by default.** Before analyzing, **confirm the 
 - **JVMTI backend** — use JVMTI as the sampling backend? Default **on** where supported.
 
 Apply it one of three ways (per the docs), after the user confirms the rule:
-1. **UI — no redeploy (simplest).** **Settings → Agent Config → Allocation Profiles → Add Rule** with the target and interval.
-2. **Agent-config API — no redeploy.** `POST <gateway-url>/public/api/v1/agent/config/set` with an `AllocProfile` (and `UseJvmti`) setting. The call replaces the whole rule list: read it with `GET …/agent/config/get` first, append the rule, and send it back with the same `version`; read the exact body from `<gateway-url>/api-docs/openapi.json`. With auth on, an **HTTP 403** means the token can't change agent config — no service token can today — so use the UI instead. There is no MCP tool for agent config.
+1. **UI — no redeploy (simplest).** **Settings → Agent Config → Java memory allocation → Add Rule** with the target and interval.
+2. **Agent-config API — no redeploy.** `POST <gateway-url>/public/api/v1/agent/config/set` with an `AllocProfile` (and `UseJvmti`) setting. The call replaces the whole rule list: read it with `GET …/agent/config/get` first, append the rule, and send it back with the same `version`; read the exact body from `<gateway-url>/api-docs/openapi.json`. With auth on it needs a CLI service token with the **Agent Config Manager** role (zymtrace 26.12.0+; plus **Project Contributor** for a rule scoped to a project). An **HTTP 403** means the token lacks that role: ask the user for one that has it, or use the UI instead. There is no MCP tool for agent config.
 3. **Profiler startup flag — needs a profiler restart.** `-alloc-profile=<interval>` (env `ZYMTRACE_ALLOC_PROFILE`), e.g. `-alloc-profile=16mib`, plus optional `-use-jvmti` (env `ZYMTRACE_USE_JVMTI`). See [`install-zymtrace-profiler`](../install-zymtrace-profiler/SKILL.md). Use this when editing the profiler launch is easier than a live rule.
 
 ## Why allocation matters

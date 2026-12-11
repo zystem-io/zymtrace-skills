@@ -30,12 +30,10 @@ profiler:
   # CUDA_INJECTION64_PATH (NVIDIA) or ROCP_TOOL_LIBRARIES + ROCPROFILER_REGISTER_LIBRARY (AMD).
   # On NVIDIA, a CUDA Profiler rule can attach it without the env var instead (Settings → Agent
   # Config → CUDA Profiler → Attach without env variable; fallback, experimental).
-  # Enable the flag for each GPU vendor in the cluster; both share one mount.
-  cudaProfiler:
-    enabled: true    # NVIDIA (CUDA)
-  rocmProfiler:
-    enabled: false   # AMD (ROCm). Charts that predate rocmProfiler ignore this key:
-                     # on those, cudaProfiler.enabled: true covers AMD too.
+  # One flag covers NVIDIA and AMD; both vendors share one mount.
+  gpuProfiler:
+    enabled: true    # Chart 26.12.1+. Older charts ignore this key: set cudaProfiler.enabled: true
+                     # there instead (deprecated on newer charts, still read when gpuProfiler is unset).
 
   args:
     - "-collection-agent=zymtrace-gateway.zymtrace.svc.cluster.local:80"
@@ -68,8 +66,8 @@ profiler:
   nodeSelector:
     nvidia.com/gpu: "true"
 
-  # GPU taints: the chart default tolerates nvidia.com/gpu, and amd.com/gpu on charts with
-  # rocmProfiler. On older charts, add the AMD toleration if your AMD nodes are tainted:
+  # GPU taints: the chart default tolerates nvidia.com/gpu, and amd.com/gpu from chart 26.12.1.
+  # On older charts, add the AMD toleration if your AMD nodes are tainted:
   # tolerations:
   #   - key: "nvidia.com/gpu"
   #     operator: "Exists"
