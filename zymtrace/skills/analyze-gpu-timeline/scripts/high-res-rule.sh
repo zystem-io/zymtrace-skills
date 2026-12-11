@@ -35,8 +35,9 @@
 #
 # Auth: if the backend has auth on, export ZYMTRACE_API_TOKEN; with auth off, nothing is
 # needed. The token is only read from the environment. Exit code 4 means the token isn't
-# allowed to change agent config (HTTP 403): service tokens can't today, so turn
-# high-resolution profiling on in the UI instead.
+# allowed to change agent config (HTTP 403): it needs a CLI service token with the Agent
+# Config Manager role (zymtrace 26.12.0+). Without one, turn high-resolution profiling on
+# in the UI instead.
 #
 # Requires: curl, and jq or python3 for JSON (jq when it's installed, else python3).
 
@@ -95,7 +96,7 @@ api() {
       401) printf 'hint: auth is on: export ZYMTRACE_API_TOKEN with a service token\n' >&2 ;;
       403)
         if [[ "$path" == /agent/config/* ]]; then
-          printf 'not allowed: this token cannot change agent config. No service token can today, so with auth on, turn high-resolution profiling on in the UI instead: the button on the CUDA timeline page, or Settings -> Agent Config -> CUDA Profiler -> Add Rule -> High-resolution profiling.\n' >&2
+          printf 'not allowed: this token cannot change agent config. It needs a CLI service token with the Agent Config Manager role (zymtrace 26.12.0+; plus Project Contributor for a rule scoped to a project). Without one, turn high-resolution profiling on in the UI instead: the button on the CUDA timeline page, or Settings -> Agent Config -> CUDA Profiler -> Add Rule -> High-resolution profiling.\n' >&2
         else
           printf 'not allowed: this token cannot list agents (needs admin:audit:read); pick the scope with the MCP discover tools instead.\n' >&2
         fi

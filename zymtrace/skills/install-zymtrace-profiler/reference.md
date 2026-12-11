@@ -22,7 +22,7 @@ curl -O https://helm.zystem.io/k8s-manifests/profiler/deploy.yaml
 kubectl apply -n zymtrace -f deploy.yaml
 ```
 
-For GPU profiling, use Helm instead — the manifest path doesn't expose `cudaProfiler.enabled`.
+For GPU profiling, use Helm instead — the manifest path doesn't expose `gpuProfiler.enabled`.
 
 ### Docker (single host)
 
@@ -247,6 +247,7 @@ export ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING=true
 
 - **Hardware risk.** AMD's ROCprofiler-SDK docs warn that PC sampling is a beta feature that can cause **unexpected hardware freezes**, recoverable only by a **cold restart** (power cycle). `ROCPROFILER_PC_SAMPLING_BETA_ENABLED=ON` accepts that risk — it's not a compatibility switch. Enable only where the user can tolerate the disruption, and always with explicit confirmation.
 - `ROCPROFILER_PC_SAMPLING_BETA_ENABLED` is ROCprofiler's own gate. If `ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING` is unset, zymtrace attempts PC sampling when the gate allows it; `false` disables it. If sampling can't be enabled, the profiler logs a warning and keeps profiling kernels.
+- **Stays off on some setups (26.12.1+).** zymtrace keeps PC sampling off on ROCm 7.1 and 7.2, and on GPUs with fully host-accessible VRAM such as a bare-metal MI300X, where it crashed or hung the workload. Kernel profiling continues; don't try to force it on there.
 - The workload needs `libamd_comgr` for instruction disassembly; without it, samples have no instruction mnemonics. `ZYMTRACE_ROCMPROFILER__ENABLE_PC_OFFSETS=true` adds instruction-offset frames (hidden by default).
 - The flamegraph then shows AMD ISA instructions under each kernel (`s_waitcnt`, `buffer_load_*`, `s_barrier`, `v_mfma_*`) and stall reasons below them (`waitcnt`, `arbiter`, `barrier`).
 
@@ -426,7 +427,7 @@ Engine-specific notes:
 
 ## GPU features: straggler detection, model shapes, timeline
 
-All three are **off by default** in the profiler (Beta) and none is a profiler chart value. **At initial setup, turn on straggler detection and model shapes for every GPU workload** — they cost little (model shapes add about 25 MB per worker process), straggler detection only reports for jobs that run NCCL collectives, and model shapes only for PyTorch processes. Both are **workload** env vars (set on the profiled process, not the agent). High-resolution profiling stays on demand: a short-lived rule, never a default.
+All three are **off by default** in the profiler and none is a profiler chart value. **At initial setup, turn on straggler detection and model shapes for every GPU workload** — they cost little (model shapes add about 25 MB per worker process), straggler detection only reports for jobs that run NCCL collectives, and model shapes only for PyTorch processes. Both are **workload** env vars (set on the profiled process, not the agent). High-resolution profiling stays on demand: a short-lived rule, never a default.
 
 | Feature | Switch | Requires |
 |---|---|---|
@@ -489,7 +490,7 @@ Results land on the **GPU Stragglers** page. Analysis: [`optimize-gpu-workloads`
 ### Model shapes
 
 1. Turn model shapes on for the workload: `ZYMTRACE_CUDAPROFILER__MODEL_SHAPE__ENABLED=true` next to `CUDA_INJECTION64_PATH` (same pod-spec / Docker / binary pattern as above), or, on NVIDIA, a CUDA Profiler rule's **GPU profiler config → Profiling → Model shape** (with **Model shape poll interval** and **Model shape settle time**), which needs no manifest change. AMD: `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED=true`, env var only.
-2. **Settings → Feature Flags → Models** shows the Models page for every user. Model Layer frames in the flamegraph don't depend on the flag.
+2. The Models page is shown by default. If it's missing, an administrator turned off **Settings → Feature Flags → Models**; turn it back on. Model Layer frames in the flamegraph don't depend on the flag.
 
 Caveats:
 - Keep `MODEL_SHAPE__SETTLE` at its default (2 s) on CUDA-graph workloads. Raising it far (e.g. 150 s on vLLM) made the profiler read the model after CUDA graph capture and layer-frame coverage collapsed (13.6% vs 99.4%). Duplicate model versions (structure changed after load — vLLM weight processing, `resize_token_embeddings`) are cosmetic.
@@ -527,7 +528,7 @@ TensorRT-LLM has no framework metrics; zymtrace collects its GPU profiles and GP
 Off by default. Off-CPU profiles show where threads **wait** (locks, I/O, sleeps, waiting for a CPU) rather than where they run — the view to use when a service is slow but its CPU usage is low. It's a **host-wide** setting: rules can target hosts, not individual processes.
 
 Enable it either way:
-- **UI (no redeploy):** **Settings → Agent Config → Off-CPU → Add Rule**, a host CEL expression (or empty for all hosts), turn on **Off-CPU profiling**. Applies without restarting the profiler.
+- **UI (no redeploy):** **Settings → Agent Config → CPU → Add Rule**, a host CEL expression (or empty for all hosts), turn on **Off-CPU profiling**. Applies without restarting the profiler.
 - **Profiler flag:** add `--enable-off-cpu` to `profiler.args` (env `ZYMTRACE_ENABLE_OFF_CPU=true`). `--off-cpu-sampling-rate=<Hz>` (default 19) also enables it when non-zero.
 
 Docs: <https://docs.zymtrace.com/features/off-cpu-profiling>
@@ -568,7 +569,7 @@ Set on the **profiled workload** before it starts (the ROCm profiler can't attac
 | `ROCP_TOOL_LIBRARIES` | Required. Path to `libzymtracerocmprofiler.so`. |
 | `ROCPROFILER_REGISTER_LIBRARY` | Required. Path to the bundled `librocprofiler-sdk.so.1`, so the workload loads zymtrace's ROCprofiler SDK. |
 | `ROCPROFILER_PC_SAMPLING_BETA_ENABLED` | `ON` makes PC sampling available. Accepts AMD's hardware-freeze risk — see § PC sampling. |
-| `ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING` | `false` turns PC sampling off; unset attempts it when available. |
+| `ZYMTRACE_ROCMPROFILER__ENABLE_PC_SAMPLING` | `false` turns PC sampling off; unset attempts it when available. Never attempted on ROCm 7.1 / 7.2 or on GPUs with fully host-accessible VRAM (26.12.1+). |
 | `ZYMTRACE_ROCMPROFILER__ENABLE_PC_OFFSETS` | Instruction-offset frames. Default: false. |
 | `ZYMTRACE_ROCMPROFILER__RCCL` | RCCL metrics for straggler detection (RCCL from ROCm 7.1+). Set on every rank. Default: false. |
 | `ZYMTRACE_ROCMPROFILER__MODEL_SHAPE__ENABLED` | Model shape extraction. Default: false. |

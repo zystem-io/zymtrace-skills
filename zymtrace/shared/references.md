@@ -44,6 +44,7 @@ When a skill needs source-of-truth content (docs, chart values, compose files), 
 |-------|-----|
 | JVM memory allocation profiling (enable + config) | https://docs.zymtrace.com/allocation-profiling |
 | Off-CPU profiling (enable + read) | https://docs.zymtrace.com/features/off-cpu-profiling |
+| Process filter (limit which processes are profiled, `-default-policy`) | https://docs.zymtrace.com/install/profiler/process-filter |
 | GPU workloads (env vars, automatic profiling via the UI, ROCm) | https://docs.zymtrace.com/install/profiler/profiling-gpu-workloads |
 | GPU profiler env vars (CUDA and ROCm) | https://docs.zymtrace.com/install/profiler/profiler-gpu-variables |
 | Inference engines overview (CUDA/HIP graphs, PC sampling, verification) | https://docs.zymtrace.com/install/profiler/profiling-inference-engines |

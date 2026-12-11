@@ -35,7 +35,7 @@ GPU profiler (`CUDA_INJECTION64_PATH` or automatic profiling) produce timeline d
      procedure in the `timeline_analysis` prompt (resource `prompt://timeline`) — read it.
    - **Public REST API** (automation, CI, no MCP, and the only way to enable high-resolution
      profiling programmatically): `<gateway-url>/public/api/v1/...`. When auth is on, the user
-     exports a service token as `ZYMTRACE_API_TOKEN` (an MCP token works for the pattern API);
+     exports a service token as `ZYMTRACE_API_TOKEN` (an MCP token works for the pattern API; changing agent config needs a CLI token with the **Agent Config Manager** role);
      never ask for it in chat. The instance's spec is `<gateway-url>/api-docs/openapi.json`.
 2. **Project and scope.** Resolve the project (`discover_projects` / `discover`, or
    `GET /public/api/v1/projects`) and the narrowest scope that holds the work: a pod, container,
@@ -77,7 +77,7 @@ Pick the path the user can use:
 |---|---|
 | **UI — CUDA timeline page** | On the CUDA timeline, enable high-resolution profiling for the current query: a 5-minute rule. |
 | **UI — Agent Config** | **Settings → Agent Config → CUDA Profiler → Add Rule** → CEL expression → **High-resolution profiling** on → **Turn off automatically after** (≤ 10 min). Saved as its own short-lived rule. |
-| **API** | `high-res-rule.sh` below. If it stops with **HTTP 403 (exit code 4)**, the token isn't allowed to change agent config — no service token is today — so tell the user and switch to a UI path. Don't hunt for another token. |
+| **API** | `high-res-rule.sh` below. With auth on it needs a CLI service token with the **Agent Config Manager** role (zymtrace 26.12.0+; plus **Project Contributor** for a rule scoped to a project). If it stops with **HTTP 403 (exit code 4)**, the token lacks that role: tell the user, and either ask for a token that has it or switch to a UI path. Don't hunt for another token. |
 
 ##### Claude runs (API path — dry run first, then `--apply` after the user confirms)
 ```bash
@@ -208,7 +208,7 @@ duration, period and idle gap, before vs after, in one table.
 - **A rule without an expiry, or on a whole fleet.** The API accepts both; the overhead stays on. Always ≤ 10 minutes, narrowest scope.
 - **Capturing an idle workload.** No launches, no timeline. Drive traffic during the window.
 - **Inferring a cadence or dependency from names.** Only from stats or query output.
-- **Working around a 403 on agent config.** It means the token can't change agent config, and no service token can today. Use the UI; don't try other tokens or user credentials.
+- **Working around a 403 on agent config.** It means the token lacks the **Agent Config Manager** role. Ask the user for a CLI service token with that role, or use the UI; don't try other tokens or user credentials.
 - **AMD / ROCm.** No timeline in the UI yet; use the flamegraph path in `optimize-gpu-workloads`.
 
 ## Security constraints

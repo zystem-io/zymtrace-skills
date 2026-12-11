@@ -79,20 +79,20 @@ fi
 # ---------------------------------------------------------------------------
 section "Step 2 — (GPU only) GPU profiler library loaded?"
 
-# Detect whether GPU profiling is enabled (cudaProfiler for NVIDIA, rocmProfiler for AMD).
-# The values only say what was asked for; a chart that predates rocmProfiler ignores that key,
-# so also check what the DaemonSet actually mounts.
+# Detect whether GPU profiling is enabled: gpuProfiler (chart 26.12.1+, NVIDIA and AMD) or its
+# deprecated predecessor cudaProfiler. The values only say what was asked for; a chart older
+# than 26.12.1 ignores gpuProfiler, so also check what the DaemonSet actually mounts.
 gpu_values=$(helm get values "$REL_PR" -n "$NS_PR" 2>/dev/null)
-gpu_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 -E 'cudaProfiler|rocmProfiler' | grep -E 'enabled:\s*true')
+gpu_enabled=$(printf '%s\n' "$gpu_values" | grep -A2 -E 'gpuProfiler|cudaProfiler' | grep -E 'enabled:\s*true')
 gpu_mount=$(kubectl get ds -n "$NS_PR" "${PREFIX}-profiler" \
   -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -o 'zymtrace-cuda-profiler' | head -1)
 
 if [ -z "$gpu_enabled" ] && [ -z "$gpu_mount" ]; then
-  note "GPU profiling is disabled (cudaProfiler and rocmProfiler not enabled) — skipping Step 2"
+  note "GPU profiling is disabled (gpuProfiler not enabled) — skipping Step 2"
 elif [ -z "$gpu_mount" ]; then
   err "GPU profiling is enabled in the values, but the DaemonSet has no GPU profiler library mount"
-  warn "if only rocmProfiler.enabled is set, this chart version ignores it:"
-  warn "set cudaProfiler.enabled: true (it covers AMD on older charts) or upgrade the chart"
+  warn "if only gpuProfiler.enabled is set, this chart version (older than 26.12.1) ignores it:"
+  warn "upgrade the chart, or set cudaProfiler.enabled: true (it covers NVIDIA and AMD on older charts)"
 else
   # Search all profiler pods for the "Intercepted zymtrace implant" message
   found=""

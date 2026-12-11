@@ -135,24 +135,25 @@ fi
 # ---------------------------------------------------------------------------
 section "GPU profiling configuration"
 gpu_values=$(helm get values "$RELEASE" -n "$NS" 2>/dev/null)
+# gpuProfiler covers NVIDIA and AMD (chart 26.12.1+); cudaProfiler is its deprecated predecessor.
+gpu_enabled=$(printf '%s\n' "$gpu_values" | grep -A2 gpuProfiler | grep -E 'enabled:\s*true')
 cuda_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 cudaProfiler | grep -E 'enabled:\s*true')
-rocm_enabled=$(printf '%s\n' "$gpu_values" | grep -A1 rocmProfiler | grep -E 'enabled:\s*true')
-# The values only say what was asked for. A chart that predates rocmProfiler ignores that key,
+# The values only say what was asked for. A chart older than 26.12.1 ignores gpuProfiler,
 # so check what the DaemonSet actually mounts.
 gpu_mount=$(kubectl get ds -n "$NS" "${PREFIX}-profiler" \
   -o jsonpath='{.spec.template.spec.volumes[*].name}' 2>/dev/null | grep -o 'zymtrace-cuda-profiler' | head -1)
 
-if [ -z "$gpu_mount" ] && [ -z "${cuda_enabled}${rocm_enabled}" ]; then
-  note "cudaProfiler and rocmProfiler are disabled — CPU profiling only. If the customer expects GPU profiles, enable cudaProfiler (NVIDIA) or rocmProfiler (AMD) in the values file."
+if [ -z "$gpu_mount" ] && [ -z "${gpu_enabled}${cuda_enabled}" ]; then
+  note "gpuProfiler is disabled — CPU profiling only. If the customer expects GPU profiles, set gpuProfiler.enabled: true in the values file (NVIDIA and AMD)."
 elif [ -z "$gpu_mount" ]; then
   err "GPU profiling is enabled in the values, but the DaemonSet has no GPU profiler library mount"
   if [ -z "$cuda_enabled" ]; then
-    warn "  this chart version ignores rocmProfiler.enabled — set cudaProfiler.enabled: true"
-    warn "  (it covers AMD on older charts) or upgrade the chart, then re-apply"
+    warn "  this chart version ignores gpuProfiler.enabled (added in chart 26.12.1) — upgrade the chart,"
+    warn "  or set cudaProfiler.enabled: true (it covers NVIDIA and AMD on older charts), then re-apply"
   fi
 else
-  [ -n "$cuda_enabled" ] && ok "cudaProfiler enabled (NVIDIA)"
-  [ -n "$rocm_enabled" ] && ok "rocmProfiler enabled (AMD)"
+  [ -n "$gpu_enabled" ] && ok "gpuProfiler enabled (NVIDIA and AMD)"
+  [ -n "$cuda_enabled" ] && ok "cudaProfiler enabled (deprecated — use gpuProfiler on chart 26.12.1+)"
   ok "DaemonSet mounts the GPU profiler library directory"
   # Check whether any workload has been intercepted yet
   intercepts=$(kubectl get pods -n "$NS" -l component=profiler -o name 2>/dev/null \

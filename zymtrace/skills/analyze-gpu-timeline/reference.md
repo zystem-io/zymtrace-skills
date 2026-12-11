@@ -18,15 +18,17 @@ every matching process that runs the zymtrace GPU profiler library — loaded th
 
 | Call | Permission | Notes |
 |---|---|---|
-| `GET /agent/config/get` | `admin:config:get` | Returns every rule and the config `version`. The spec lists a request body; the server ignores it. |
-| `POST /agent/config/set` | `admin:config:set` (plus project update rights for a rule with `project`) | **Replaces the whole rule list.** Send every existing entry back plus your change, with the `version` you read. A stale version is rejected: read again and retry. |
+| `GET /agent/config/get` | `agent:config:get` or `admin:config:get` | Returns every rule and the config `version`. The spec lists a request body; the server ignores it. |
+| `POST /agent/config/set` | `agent:config:set` or `admin:config:set` (plus project update rights for a rule with `project`) | **Replaces the whole rule list.** Send every existing entry back plus your change, with the `version` you read. A stale version is rejected: read again and retry. |
 | `POST /agent-inventory` | `admin:audit:read` | Hosts that reported in a time range, with `has_gpu` and profiler version. Use it to pick a host scope; skip it if the token lacks the permission. |
 
 **HTTP 403 on these calls** (the script exits with code 4) means the token isn't allowed to change
-agent config. Service tokens get fixed permissions by kind — CLI and Agent `project:read` +
-`project:update`, MCP `project:read` — and none of them includes `admin:config:*` today. So with
-auth on, high-resolution profiling can't be turned on through the API for now: use a UI path.
-With auth off, the calls need no token.
+agent config. Since zymtrace 26.12.0, service tokens get their permissions from roles: **MCP Reader**
+(`project:read`), **Project Contributor** (`project:read` + `project:update`) and **Agent Config
+Manager** (`agent:config:get` + `agent:config:set`). An MCP token is an MCP Reader; a CLI token
+gets the roles chosen when it is created. So with auth on, these calls need a CLI service token
+with the **Agent Config Manager** role, plus **Project Contributor** for a rule with `project`.
+Without one, use a UI path. With auth off, the calls need no token.
 
 The pattern API below needs only `project:read`, so any service token works for it, including
 the MCP one.
